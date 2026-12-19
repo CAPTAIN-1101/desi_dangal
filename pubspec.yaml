@@ -1,0 +1,25 @@
+name: desi_dangal
+description: "DESI DANGAL — Gali Ka Champion. An original, fictional, cartoon street-fighting game. 100% frontend, no account needed."
+publish_to: "none"
+version: 1.0.0+1
+
+environment:
+  sdk: ">=3.3.0 <4.0.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  cupertino_icons: ^1.0.8
+  get: ^4.7.2
+  audioplayers: ^6.1.0
+  shared_preferences: ^2.3.2
+  google_fonts: ^6.2.1
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/audio/
