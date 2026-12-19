@@ -152,22 +152,6 @@ class SettingsView extends GetView<SettingsController> {
                       ),
                     ),
                   ),
-                  const SectionHeader(title: "Credits"),
-                  const Card(
-                    child: Padding(
-                      padding: EdgeInsets.all(18),
-                      child: Text(
-                        "DESI DANGAL — Gali Ka Champion\n\n"
-                        "An original, fictional cartoon fighting game built with "
-                        "Flutter + GetX. Every fighter, stage and sound is created "
-                        "for this game — no real persons, parties or politicians "
-                        "are depicted, and no assets from other games are used.\n\n"
-                        "100% frontend: progress lives only in this browser/device. "
-                        "Online rooms would need a backend and are not included yet.",
-                        style: TextStyle(height: 1.45, color: AppColors.creamDim),
-                      ),
-                    ),
-                  ),
                 ],
               ),
             ),

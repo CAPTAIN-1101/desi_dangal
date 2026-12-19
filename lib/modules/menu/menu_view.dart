@@ -53,7 +53,7 @@ class MenuView extends GetView<MenuController> {
                             child: _ModeCard(
                               icon: Icons.smart_toy_outlined,
                               color: AppColors.orange,
-                              title: "Versus CPU",
+                              title: "Versus",
                               subtitle: "One quick match against the computer. Pick your rival.",
                               onTap: () => controller.openMode(GameMode.versus),
                             ),
@@ -258,20 +258,16 @@ class _OnlineCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Opacity(
+    return const Opacity(
       opacity: 0.55,
       child: Card(
         child: ListTile(
-          leading: const Icon(Icons.wifi_off_outlined, color: AppColors.creamDim, size: 30),
-          title: const Text(
+          leading: Icon(Icons.wifi_off_outlined, color: AppColors.creamDim, size: 30),
+          title: Text(
             "Online Rooms — coming later",
             style: TextStyle(fontWeight: FontWeight.w900),
           ),
-          subtitle: const Text(
-            "Online rooms need a backend server, so they are not part of this "
-            "100% frontend build yet. Everything else works offline.",
-          ),
-          trailing: const Chip(label: Text("Needs backend")),
+          subtitle: Text("Coming soon. Everything else works offline."),
         ),
       ),
     );
