@@ -6,9 +6,11 @@ import "package:desi_dangal/game/audio/audio_service.dart";
 import "package:desi_dangal/shared/services/storage_service.dart";
 import "package:flutter/material.dart";
 import "package:get/get.dart";
+import 'package:flutter_web_plugins/url_strategy.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  usePathUrlStrategy();
 
   // Local-only services: saved progress + procedural audio. No backend,
   // no account, nothing leaves the device.

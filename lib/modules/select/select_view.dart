@@ -62,24 +62,29 @@ class SelectView extends GetView<SelectController> {
           ),
         ),
       ),
-      bottomNavigationBar: SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(20, 10, 20, 14),
-          child: Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 1080),
-              child: Row(
-                children: <Widget>[
-                  Expanded(child: _matchupSummary()),
-                  const SizedBox(width: 14),
-                  ChunkyButton(
-                    label: "FIGHT!",
-                    icon: Icons.sports_martial_arts,
-                    color: AppColors.red,
-                    foreground: AppColors.cream,
-                    onPressed: controller.fight,
-                  ),
-                ],
+      bottomNavigationBar: Material(
+        color: AppColors.panel,
+        child: SafeArea(
+          top: false,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 10, 20, 14),
+            child: Center(
+              heightFactor: 1.0,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 1080),
+                child: Row(
+                  children: <Widget>[
+                    Expanded(child: _matchupSummary()),
+                    const SizedBox(width: 14),
+                    ChunkyButton(
+                      label: "FIGHT!",
+                      icon: Icons.sports_martial_arts,
+                      color: AppColors.red,
+                      foreground: AppColors.cream,
+                      onPressed: controller.fight,
+                    ),
+                  ],
+                ),
               ),
             ),
           ),
