@@ -69,6 +69,7 @@ void paintStage(Canvas canvas, Size size, StageDef stage, int frame) {
       case StageProp.stadium:
         break; // handled above
     }
+    _paintStreetCrowd(canvas, stage, frame);
   }
   _paintGround(canvas, stage, frame);
   if (stage.prop == StageProp.market) {
@@ -833,29 +834,69 @@ void _paintStadium(Canvas canvas, StageDef stage, int frame) {
     canvas.drawPath(flag, _fill(_festive[i % _festive.length]));
   }
 
-  // Crowd: rows of bobbing heads/bodies.
-  for (int row = 0; row < 11; row++) {
-    final double y = 140 + row * 27;
-    if (y > 392) break;
-    for (int i = 0; i < 64; i++) {
-      final double x = 12 + i * 15 + (row.isOdd ? 7 : 0);
-      // Keep the big screen area clear.
-      if (x > 368 && x < 592 && y < 250) continue;
-      final double bob =
-          math.sin(frame * 0.16 + i * 1.37 + row * 2.2) * 2.6;
-      final Color shirt = _festive[
-          (_hash(row * 97 + i * 7) * _festive.length).floor() %
-              _festive.length];
-      canvas.drawCircle(Offset(x, y + bob), 4.6,
-          _fill(Color.lerp(const Color(0xFF8D5524), const Color(0xFFF1C27D),
-              _hash(row * 31 + i * 3))!));
-      canvas.drawArc(
-        Rect.fromCenter(
-            center: Offset(x, y + 8 + bob), width: 11, height: 10),
-        math.pi,
-        math.pi,
-        false,
-        _fill(shirt),
+  // Realistic crowd: stepped tiers with perspective scaling, atmospheric depth,
+  // varied outfits/turbans/dupattas/hair, cheering arms, flags & phone flashes.
+  final Color haze = _c(stage.skyBottom);
+  for (int row = 0; row < 10; row++) {
+    final double depth = row / 9.0; // 0 = farthest, 1 = front row
+    final double baseY = 148 + row * 25.5;
+    if (baseY > 392) break;
+    // Soft stepped tier shadow band behind each row.
+    canvas.drawRect(
+      Rect.fromLTWH(0, baseY + 6, kStageW, 11),
+      _fill(_darken(mid, 0.36).withValues(alpha: 0.42)),
+    );
+    final double scale = 0.62 + depth * 0.44;
+    final double step = 13.5 + depth * 4.5;
+    final int count = (kStageW / step).ceil();
+    for (int i = 0; i < count; i++) {
+      final int seed = row * 131 + i * 17;
+      final double jitter = (_hash(seed) - 0.5) * 4.5;
+      final double x = 10 + i * step + (row.isOdd ? step * 0.48 : 0) + jitter;
+      // Keep the big screen clear.
+      if (x > 366 && x < 594 && baseY < 252) continue;
+      // Leave small natural seat gaps.
+      if (_hash(seed + 5) < 0.08) continue;
+
+      final double hazeMix = (1.0 - depth) * 0.42 + (stage.isNight ? 0.14 : 0.04);
+      final double cheerPhase = frame * 0.14 + i * 1.41 + row * 2.13;
+      final double bob = math.sin(cheerPhase).abs() * (2.2 + depth * 2.0);
+      _paintSpectator(
+        canvas,
+        Offset(x, baseY + 14 - bob),
+        scale: scale,
+        seed: seed,
+        haze: haze,
+        hazeMix: hazeMix,
+        frame: frame,
+        isNight: stage.isNight,
+        standing: false,
+        umbrella: false,
+      );
+
+      // Occasional stadium phone camera flash burst!
+      if (stage.isNight && _hash(seed + (frame ~/ 9) * 37) > 0.994) {
+        final Offset fp = Offset(x, baseY - 2 * scale);
+        canvas.drawCircle(
+          fp,
+          9 * scale,
+          Paint()
+            ..shader = RadialGradient(
+              colors: <Color>[
+                const Color(0xFFFFFFFF).withValues(alpha: 0.95),
+                const Color(0xFFD8F0FF).withValues(alpha: 0.35),
+                const Color(0xFFFFFFFF).withValues(alpha: 0.0),
+              ],
+            ).createShader(Rect.fromCircle(center: fp, radius: 9 * scale)),
+        );
+      }
+    }
+    // Concrete handrail across front of each major tier.
+    if (row == 2 || row == 5 || row == 8) {
+      canvas.drawLine(
+        Offset(0, baseY + 15),
+        Offset(kStageW, baseY + 15),
+        _stroke(_lighten(mid, 0.24).withValues(alpha: 0.65), 2.4),
       );
     }
   }
@@ -956,6 +997,249 @@ void _star(Canvas canvas, Offset center, double outer, double inner,
   }
   p.close();
   canvas.drawPath(p, paint);
+}
+
+// ---------------------------------------------------------------------------
+// Realistic spectators & street crowds for all 4 stages
+// ---------------------------------------------------------------------------
+
+const List<Color> _crowdShirts = <Color>[
+  Color(0xFFD9643A),
+  Color(0xFF2B7A78),
+  Color(0xFFE0A83A),
+  Color(0xFF3E5F9A),
+  Color(0xFF8F3D5E),
+  Color(0xFF5C8D4A),
+  Color(0xFFC9C0B5),
+  Color(0xFF6B4E71),
+  Color(0xFF3A3634),
+  Color(0xFFD4524E),
+];
+
+const List<Color> _skinTones = <Color>[
+  Color(0xFF7B4A27),
+  Color(0xFF966037),
+  Color(0xFFB37949),
+  Color(0xFFC99362),
+  Color(0xFF693C1E),
+  Color(0xFFD8A878),
+];
+
+/// Draws one realistic depth-shaded spectator anchored at [feet] (standing)
+/// or waist (seated stadium row).
+void _paintSpectator(
+  Canvas canvas,
+  Offset anchor, {
+  required double scale,
+  required int seed,
+  required Color haze,
+  required double hazeMix,
+  required int frame,
+  required bool isNight,
+  required bool standing,
+  required bool umbrella,
+}) {
+  Color mixHaze(Color c) => Color.lerp(c, _darken(haze, isNight ? 0.35 : 0.12), hazeMix)!;
+
+  final Color skin = mixHaze(_skinTones[(_hash(seed + 1) * _skinTones.length).floor() % _skinTones.length]);
+  final Color shirt = mixHaze(_crowdShirts[(_hash(seed + 2) * _crowdShirts.length).floor() % _crowdShirts.length]);
+  final Color pants = mixHaze(Color.lerp(const Color(0xFF262A36), const Color(0xFF4A423A), _hash(seed + 3))!);
+  final Color hair = mixHaze(_hash(seed + 4) > 0.90 ? const Color(0xFFBDBFC4) : const Color(0xFF1E1918));
+  final double headType = _hash(seed + 9); // turban / cap / dupatta / hair
+  final double action = _hash(seed + 13); // cheering / clapping / waving flag / calm
+  final double leanX = (anchor.dx < 480 ? 1.0 : -1.0) * 1.1 * scale;
+
+  final double hipY = standing ? anchor.dy - 26 * scale : anchor.dy;
+  final double shoulderY = hipY - 22 * scale;
+  final double headY = shoulderY - 10 * scale;
+
+  // Legs (for standing street/platform spectators).
+  if (standing) {
+    canvas.drawOval(
+      Rect.fromCenter(center: Offset(anchor.dx, anchor.dy + 1 * scale), width: 18 * scale, height: 4.5 * scale),
+      _fill(const Color(0xFF140F18).withValues(alpha: 0.42)),
+    );
+    final Paint legP = _stroke(pants, 5.2 * scale);
+    canvas.drawLine(Offset(anchor.dx - 4 * scale, hipY), Offset(anchor.dx - 4.5 * scale, anchor.dy - 1 * scale), legP);
+    canvas.drawLine(Offset(anchor.dx + 4 * scale, hipY), Offset(anchor.dx + 4.5 * scale, anchor.dy - 1 * scale), legP);
+  }
+
+  // Animated arms (cheering, clapping, waving small pennant).
+  final double wave = math.sin(frame * 0.18 + seed * 0.37);
+  final Paint armP = _stroke(_darken(shirt, 0.14), 3.6 * scale);
+  final Paint handP = _fill(skin);
+  if (action > 0.72) {
+    // Both arms raised cheering!
+    final Offset lh = Offset(anchor.dx - (9.5 - wave * 1.8) * scale, shoulderY - (13 + wave.abs() * 2.5) * scale);
+    final Offset rh = Offset(anchor.dx + (9.5 - wave * 1.8) * scale, shoulderY - (13 - wave.abs() * 2.5) * scale);
+    canvas.drawLine(Offset(anchor.dx - 7 * scale, shoulderY + 3 * scale), lh, armP);
+    canvas.drawLine(Offset(anchor.dx + 7 * scale, shoulderY + 3 * scale), rh, armP);
+    canvas.drawCircle(lh, 2.0 * scale, handP);
+    canvas.drawCircle(rh, 2.0 * scale, handP);
+  } else if (action > 0.56) {
+    // One arm pumping fist + small fluttering pennant.
+    final Offset rh = Offset(anchor.dx + (10.5 + wave * 2.0) * scale, shoulderY - (15 + wave * 1.5) * scale);
+    canvas.drawLine(Offset(anchor.dx + 7 * scale, shoulderY + 3 * scale), rh, armP);
+    canvas.drawCircle(rh, 2.0 * scale, handP);
+    if (_hash(seed + 19) > 0.65) {
+      final Color fc = mixHaze(_festive[(_hash(seed + 23) * _festive.length).floor() % _festive.length]);
+      final Path pennant = Path()
+        ..moveTo(rh.dx, rh.dy)
+        ..lineTo(rh.dx + (9 + wave * 2) * scale, rh.dy - 4 * scale)
+        ..lineTo(rh.dx + 1 * scale, rh.dy - 9 * scale)
+        ..close();
+      canvas.drawPath(pennant, _fill(fc));
+    }
+  } else if (standing && action < 0.25) {
+    // Clapping in front of chest.
+    final Offset ch = Offset(anchor.dx + leanX * 0.6, shoulderY + 6 * scale);
+    canvas.drawLine(Offset(anchor.dx - 7 * scale, shoulderY + 4 * scale), ch + Offset(-1.5 * scale, wave * 1.5 * scale), armP);
+    canvas.drawLine(Offset(anchor.dx + 7 * scale, shoulderY + 4 * scale), ch + Offset(1.5 * scale, -wave * 1.5 * scale), armP);
+  }
+
+  // Shaded 3D torso / shoulders (kurtas, jackets, tees).
+  final Rect torso = Rect.fromCenter(
+    center: Offset(anchor.dx, (shoulderY + hipY) * 0.5 + 1 * scale),
+    width: 17.5 * scale,
+    height: 23 * scale,
+  );
+  canvas.drawRRect(
+    RRect.fromRectAndRadius(torso, Radius.circular(6.5 * scale)),
+    Paint()
+      ..shader = LinearGradient(
+        begin: Alignment.centerLeft,
+        end: Alignment.centerRight,
+        colors: <Color>[
+          _darken(shirt, 0.34),
+          shirt,
+          _lighten(shirt, 0.16),
+          _darken(shirt, 0.24),
+        ],
+        stops: const <double>[0.0, 0.35, 0.68, 1.0],
+      ).createShader(torso),
+  );
+  // Subtle collar notch.
+  canvas.drawOval(
+    Rect.fromCenter(center: Offset(anchor.dx, shoulderY + 1.5 * scale), width: 6.5 * scale, height: 3.5 * scale),
+    _fill(_darken(skin, 0.22)),
+  );
+
+  // Shaded neck + oval head facing toward ring center.
+  final Offset hc = Offset(anchor.dx + leanX * 0.5, headY);
+  canvas.drawRect(
+    Rect.fromCenter(center: Offset(hc.dx, headY + 6.5 * scale), width: 5.0 * scale, height: 6.0 * scale),
+    _fill(_darken(skin, 0.18)),
+  );
+  final Rect headRect = Rect.fromCenter(center: hc, width: 10.6 * scale, height: 12.6 * scale);
+  canvas.drawOval(
+    headRect,
+    Paint()
+      ..shader = RadialGradient(
+        center: Alignment(anchor.dx < 480 ? 0.25 : -0.25, -0.35),
+        colors: <Color>[_lighten(skin, 0.18), skin, _darken(skin, 0.34)],
+      ).createShader(headRect),
+  );
+  // Subtle eye-line shadow for realism at small scale.
+  canvas.drawLine(
+    Offset(hc.dx - 3 * scale + leanX * 0.4, hc.dy - 0.8 * scale),
+    Offset(hc.dx + 3 * scale + leanX * 0.4, hc.dy - 0.8 * scale),
+    _stroke(_darken(skin, 0.52).withValues(alpha: 0.65), 1.3 * scale),
+  );
+
+  // Varied authentic headwear / hair.
+  if (headType > 0.80) {
+    // Festive / traditional pagri turban.
+    final Color turb = mixHaze(_festive[(_hash(seed + 29) * _festive.length).floor() % _festive.length]);
+    canvas.drawOval(
+      Rect.fromCenter(center: hc + Offset(0, -3.8 * scale), width: 13.8 * scale, height: 8.6 * scale),
+      Paint()
+        ..shader = LinearGradient(
+          colors: <Color>[_lighten(turb, 0.22), turb, _darken(turb, 0.35)],
+        ).createShader(Rect.fromCenter(center: hc + Offset(0, -3.8 * scale), width: 13.8 * scale, height: 8.6 * scale)),
+    );
+  } else if (headType > 0.64) {
+    // Dupatta / scarf draped over head and shoulders.
+    final Color dup = mixHaze(_festive[(_hash(seed + 31) * _festive.length).floor() % _festive.length]);
+    canvas.drawArc(
+      Rect.fromCenter(center: hc + Offset(0, -1.0 * scale), width: 12.6 * scale, height: 14.2 * scale),
+      math.pi * 0.92,
+      math.pi * 1.16,
+      false,
+      _stroke(dup, 3.0 * scale),
+    );
+  } else if (headType > 0.48) {
+    // Baseball cap.
+    final Color cap = mixHaze(_crowdShirts[(_hash(seed + 37) * _crowdShirts.length).floor() % _crowdShirts.length]);
+    canvas.drawArc(
+      Rect.fromCenter(center: hc + Offset(0, -1.8 * scale), width: 11.4 * scale, height: 10 * scale),
+      math.pi,
+      math.pi,
+      true,
+      _fill(cap),
+    );
+    canvas.drawLine(
+      Offset(hc.dx, hc.dy - 2.4 * scale),
+      Offset(hc.dx + (anchor.dx < 480 ? 8 : -8) * scale, hc.dy - 1.6 * scale),
+      _stroke(_darken(cap, 0.25), 2.1 * scale),
+    );
+  } else {
+    // Natural hair cap.
+    canvas.drawArc(
+      Rect.fromCenter(center: hc + Offset(0, -1.6 * scale), width: 11.2 * scale, height: 10.6 * scale),
+      math.pi * 0.95,
+      math.pi * 1.10,
+      true,
+      _fill(hair),
+    );
+  }
+
+  // Optional colorful umbrella in rainy Market stage!
+  if (umbrella && _hash(seed + 41) > 0.72) {
+    final Color uc = mixHaze(_festive[(_hash(seed + 43) * _festive.length).floor() % _festive.length]);
+    final Offset uTop = Offset(anchor.dx + 4 * scale, headY - 12 * scale);
+    canvas.drawLine(Offset(anchor.dx + 6 * scale, shoulderY + 4 * scale), uTop, _stroke(const Color(0xFF282422), 1.6 * scale));
+    canvas.drawArc(
+      Rect.fromCenter(center: uTop + Offset(0, 7 * scale), width: 38 * scale, height: 22 * scale),
+      math.pi,
+      math.pi,
+      true,
+      Paint()
+        ..shader = LinearGradient(
+          colors: <Color>[_lighten(uc, 0.22), uc, _darken(uc, 0.35)],
+        ).createShader(Rect.fromCenter(center: uTop + Offset(0, 7 * scale), width: 38 * scale, height: 22 * scale)),
+    );
+  }
+}
+
+/// Lively bystanders gathered behind the fighting plane on Chowk, Market, and Railway.
+void _paintStreetCrowd(Canvas canvas, StageDef stage, int frame) {
+  final Color haze = _c(stage.skyBottom);
+  final bool rainy = stage.prop == StageProp.market;
+  final int count = stage.prop == StageProp.railway ? 15 : 19;
+  for (int row = 0; row < 2; row++) {
+    final double scale = row == 0 ? 1.10 : 1.32;
+    final double y = row == 0 ? 456.0 : 461.0;
+    final double hazeMix = row == 0 ? (stage.isNight ? 0.36 : 0.24) : (stage.isNight ? 0.16 : 0.08);
+    for (int i = 0; i < count; i++) {
+      final int seed = 700 + row * 97 + i * 23;
+      final double x = 28 + i * (904 / (count - 1)) + (_hash(seed + 7) - 0.5) * 18;
+      // Keep the far center slightly sparser so the fighters read razor-sharp.
+      if (row == 1 && x > 320 && x < 640 && _hash(seed + 11) < 0.65) continue;
+      final double bob = math.sin(frame * 0.12 + i * 1.9 + row) * 1.4;
+      _paintSpectator(
+        canvas,
+        Offset(x, y - bob),
+        scale: scale,
+        seed: seed,
+        haze: haze,
+        hazeMix: hazeMix,
+        frame: frame,
+        isNight: stage.isNight,
+        standing: true,
+        umbrella: rainy && row == 0,
+      );
+    }
+  }
 }
 
 // ---------------------------------------------------------------------------

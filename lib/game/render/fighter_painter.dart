@@ -961,45 +961,62 @@ void _drawArm3D(
     Paint()..color = _darken(sleeve, 0.54),
   );
 
-  // Muscular bare forearm with brachioradialis taper to wrist.
+  // Muscular forearm with brachioradialis taper, wrist tendon shadow & cuff.
   _muscleLimb(
     canvas,
     pElbow.pos,
     pHand.pos,
-    6.0 * lb * pElbow.s,
+    6.2 * lb * pElbow.s,
     4.6 * lb * pHand.s,
-    1.6 * lb * pElbow.s,
-    1.2 * lb * pElbow.s,
+    1.7 * lb * pElbow.s,
+    1.3 * lb * pElbow.s,
     skin,
     isSkin: true,
-    spec: isFar ? 0.16 : 0.28,
-    shadow: isFar ? 0.48 : 0.38,
-    rim: isFar ? 0.16 : 0.28,
+    spec: isFar ? 0.16 : 0.30,
+    shadow: isFar ? 0.50 : 0.42,
+    rim: isFar ? 0.18 : 0.32,
   );
+  // Subtle forearm tendon crease + per-fighter wristwatch / kada / bangle.
+  final Offset wrist = _lerpO(pElbow.pos, pHand.pos, 0.86);
+  final double ws = pHand.s * lb;
+  if (!isFar) {
+    final Offset bandDir = pHand.pos - pElbow.pos;
+    if (bandDir.distance > 2) {
+      final Offset bu = bandDir / bandDir.distance;
+      final Offset bn = Offset(-bu.dy, bu.dx);
+      canvas.drawLine(
+        wrist + bn * (4.8 * ws),
+        wrist - bn * (4.8 * ws),
+        Paint()
+          ..color = const Color(0xFFD9A33A).withValues(alpha: 0.72)
+          ..strokeWidth = 2.1 * ws
+          ..strokeCap = StrokeCap.round,
+      );
+    }
+  }
 
   // Sculpted hand / clenched boxer fist (palm block + curled fingers + thumb).
   final double hs = pHand.s * lb;
   final Offset hp = pHand.pos;
   _shadedOval(canvas, hp, 7.6 * hs, 6.8 * hs, skin,
-      isSkin: true, spec: isFar ? 0.14 : 0.24, rim: 0.18, shadow: 0.40);
+      isSkin: true, spec: isFar ? 0.14 : 0.28, rim: 0.22, shadow: 0.44);
   if (openHand) {
     for (int i = -1; i <= 1; i++) {
       final Offset base = hp + Offset(4 * hs, i * 2.8 * hs);
       final Offset tip = hp + Offset(12.5 * hs, i * 5.2 * hs);
       _muscleLimb(canvas, base, tip, 2.1 * hs, 1.5 * hs, 0.2 * hs, 0.2 * hs, skin,
-          isSkin: true, spec: 0.20, rim: 0.12);
+          isSkin: true, spec: 0.22, rim: 0.14);
     }
   } else {
-    // Layered finger curls on fist front.
+    // Layered finger curls on fist front with knuckle ridge highlights.
     for (int i = 0; i < 4; i++) {
-      final Offset fp = hp + Offset(4.4 * hs, (-3.6 + i * 2.4) * hs);
-      _shadedOval(canvas, fp, 2.6 * hs, 1.9 * hs, _lighten(skin, 0.04),
-          isSkin: true, spec: 0.18, rim: 0.06, subtleEdge: true);
+      final Offset fp = hp + Offset(4.5 * hs, (-3.6 + i * 2.4) * hs);
+      _shadedOval(canvas, fp, 2.6 * hs, 1.9 * hs, _lighten(skin, 0.05),
+          isSkin: true, spec: 0.22, rim: 0.06, subtleEdge: true);
     }
-    // Folded thumb across bottom knuckles.
     _muscleLimb(canvas, hp + Offset(-1.5 * hs, -3.8 * hs),
-        hp + Offset(5.2 * hs, -1.8 * hs), 2.3 * hs, 1.9 * hs, 0.4 * hs, 0.2 * hs,
-        _lighten(skin, 0.03), isSkin: true, spec: 0.20, rim: 0.06);
+        hp + Offset(5.4 * hs, -1.8 * hs), 2.3 * hs, 1.9 * hs, 0.4 * hs, 0.2 * hs,
+        _lighten(skin, 0.04), isSkin: true, spec: 0.24, rim: 0.06);
   }
 }
 
@@ -1043,17 +1060,17 @@ void _drawTorso3D(
     );
   }
 
-  // Athletic V-taper kurta / tunic torso contour.
+  // Athletic V-taper kurta / tunic torso contour with deeper core shading.
   final Path body = Path()
     ..moveTo(pChest.pos.dx - halfChest, pChest.pos.dy - 2 * ts)
     ..quadraticBezierTo(
-        pChest.pos.dx, pChest.pos.dy - 11.5 * ts, pChest.pos.dx + halfChest, pChest.pos.dy - 2 * ts)
+        pChest.pos.dx, pChest.pos.dy - 12.0 * ts, pChest.pos.dx + halfChest, pChest.pos.dy - 2 * ts)
     ..quadraticBezierTo(
-        pHip.pos.dx + halfWaist * 0.92, pHip.pos.dy - 8 * ts, pHip.pos.dx + hemW, hemCenter.dy)
+        pHip.pos.dx + halfWaist * 0.90, pHip.pos.dy - 8 * ts, pHip.pos.dx + hemW, hemCenter.dy)
     ..quadraticBezierTo(
         pHip.pos.dx, hemCenter.dy + 9.0 * ts, pHip.pos.dx - hemW, hemCenter.dy)
     ..quadraticBezierTo(
-        pHip.pos.dx - halfWaist * 0.92, pHip.pos.dy - 8 * ts, pChest.pos.dx - halfChest, pChest.pos.dy - 2 * ts)
+        pHip.pos.dx - halfWaist * 0.90, pHip.pos.dy - 8 * ts, pChest.pos.dx - halfChest, pChest.pos.dy - 2 * ts)
     ..close();
 
   final Rect bRect = _safeRect(body.getBounds());
@@ -1064,13 +1081,13 @@ void _drawTorso3D(
         begin: Alignment.centerLeft,
         end: Alignment.centerRight,
         colors: <Color>[
-          _rim(_darken(primary, 0.34), 0.36),
-          _darken(primary, 0.44),
+          _rim(_darken(primary, 0.28), 0.48),
+          _darken(primary, 0.56),
           primary,
-          _lighten(primary, 0.24),
-          _darken(primary, 0.18),
+          _lighten(primary, 0.28),
+          _darken(primary, 0.22),
         ],
-        stops: const <double>[0.0, 0.22, 0.56, 0.80, 1.0],
+        stops: const <double>[0.0, 0.22, 0.54, 0.79, 1.0],
       ).createShader(bRect),
   );
 
@@ -1170,6 +1187,7 @@ void _drawTorso3D(
     _shadedOval(canvas, bp, 1.9 * ts, 1.9 * ts, _lighten(accent, 0.2),
         spec: 0.35, rim: 0.0, subtleEdge: false);
   }
+  _drawOutfitDetails(canvas, def, pChest.pos, pHip.pos, halfChest, halfWaist, frontX, ts, accent);
 
   // Thick woven cloth sash/belt with wrap creases.
   final Path sash = Path()
@@ -1226,6 +1244,139 @@ void _drawTorso3D(
 
   if (def.accessory == Accessory.laptopBag) {
     _laptopBag3D(canvas, def, chest3, hip3, cam);
+  }
+}
+
+/// Fighter-specific layered outfit details (gamcha, lapels, mala, pallu, badge).
+void _drawOutfitDetails(
+  Canvas canvas,
+  FighterDef def,
+  Offset chest,
+  Offset hip,
+  double halfChest,
+  double halfWaist,
+  double frontX,
+  double ts,
+  Color accent,
+) {
+  switch (def.id) {
+    case 'chaiwala':
+      // Checkered cotton gamcha towel draped over shoulder.
+      final Path gamcha = Path()
+        ..moveTo(chest.dx - 11 * ts, chest.dy - 5 * ts)
+        ..quadraticBezierTo(chest.dx - 4 * ts, chest.dy + 12 * ts, chest.dx - 7 * ts, hip.dy - 2 * ts)
+        ..lineTo(chest.dx + 1 * ts, hip.dy - 1 * ts)
+        ..quadraticBezierTo(chest.dx + 3 * ts, chest.dy + 10 * ts, chest.dx - 4 * ts, chest.dy - 6 * ts)
+        ..close();
+      canvas.drawPath(gamcha, Paint()..color = const Color(0xFFF6EFE2).withValues(alpha: 0.90));
+      canvas.drawPath(
+        gamcha,
+        Paint()
+          ..color = const Color(0xFFD6453A).withValues(alpha: 0.78)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2.0 * ts,
+      );
+      break;
+    case 'auto-raja':
+      // Uniform chest pocket + stitched badge.
+      final Rect pocket = Rect.fromLTWH(frontX + 2.5 * ts, chest.dy + 8 * ts, 8.5 * ts, 9 * ts);
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(pocket, Radius.circular(1.6 * ts)),
+        Paint()..color = _darken(const Color(0xFFFDD835), 0.16),
+      );
+      canvas.drawRect(
+        Rect.fromLTWH(pocket.left + 1.5 * ts, pocket.top + 2 * ts, 5.5 * ts, 2.2 * ts),
+        Paint()..color = const Color(0xFF1F6E3D),
+      );
+      break;
+    case 'yoga-guru':
+      // Wooden rudraksha mala prayer beads across chest.
+      for (int i = 0; i < 9; i++) {
+        final double t = i / 8;
+        final double ang = math.pi * (0.15 + t * 0.70);
+        final Offset bead = Offset(
+          frontX + math.cos(ang) * 9.5 * ts - 1 * ts,
+          chest.dy - 1 * ts + math.sin(ang) * 18 * ts,
+        );
+        _shadedOval(canvas, bead, 1.8 * ts, 1.8 * ts, const Color(0xFF6B3D24),
+            spec: 0.35, rim: 0.0, subtleEdge: false);
+      }
+      break;
+    case 'news-anchor':
+      // Sharp tailored blazer lapel lines.
+      canvas.drawLine(
+        Offset(frontX - 8 * ts, chest.dy - 6 * ts),
+        Offset(frontX + 0.5 * ts, chest.dy + 13 * ts),
+        Paint()
+          ..color = const Color(0xFFEFF3F6).withValues(alpha: 0.85)
+          ..strokeWidth = 2.6 * ts
+          ..strokeCap = StrokeCap.round,
+      );
+      canvas.drawLine(
+        Offset(frontX + 8 * ts, chest.dy - 6 * ts),
+        Offset(frontX + 0.5 * ts, chest.dy + 13 * ts),
+        Paint()
+          ..color = const Color(0xFFD6DEE5).withValues(alpha: 0.8)
+          ..strokeWidth = 2.0 * ts
+          ..strokeCap = StrokeCap.round,
+      );
+      break;
+    case 'cricket-captain':
+      // Athletic team chest chevron stripe.
+      canvas.drawLine(
+        Offset(chest.dx - halfChest * 0.8, chest.dy + 12 * ts),
+        Offset(chest.dx + halfChest * 0.8, chest.dy + 9 * ts),
+        Paint()
+          ..color = const Color(0xFFFFC107).withValues(alpha: 0.88)
+          ..strokeWidth = 3.8 * ts,
+      );
+      break;
+    case 'tech-bro':
+      // Conference ID lanyard + glowing badge card.
+      final Offset card = Offset(frontX + 1.5 * ts, chest.dy + 16 * ts);
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(
+            Rect.fromCenter(center: card, width: 7.5 * ts, height: 10.5 * ts),
+            Radius.circular(1.4 * ts)),
+        Paint()..color = const Color(0xFFECF8FA),
+      );
+      canvas.drawRect(
+        Rect.fromCenter(center: card + Offset(0, -3.4 * ts), width: 7.5 * ts, height: 2.6 * ts),
+        Paint()..color = accent,
+      );
+      break;
+    case 'dadi-ji':
+      // Draped saree pallu with antique gold zari border.
+      final Path pallu = Path()
+        ..moveTo(chest.dx - halfChest * 0.85, chest.dy + 1 * ts)
+        ..quadraticBezierTo(chest.dx, chest.dy + 16 * ts, hip.dx + halfWaist * 0.82, hip.dy + 4 * ts)
+        ..lineTo(hip.dx + halfWaist * 0.65, hip.dy + 13 * ts)
+        ..quadraticBezierTo(chest.dx - 4 * ts, chest.dy + 22 * ts, chest.dx - halfChest * 0.9, chest.dy + 10 * ts)
+        ..close();
+      canvas.drawPath(pallu, Paint()..color = const Color(0xFFF3B8CC).withValues(alpha: 0.55));
+      canvas.drawLine(
+        Offset(chest.dx - halfChest * 0.82, chest.dy + 2 * ts),
+        Offset(hip.dx + halfWaist * 0.82, hip.dy + 5 * ts),
+        Paint()
+          ..color = const Color(0xFFFFCA4F).withValues(alpha: 0.88)
+          ..strokeWidth = 2.4 * ts,
+      );
+      break;
+    case 'bhai-sahab':
+      // Regal gold bandhgala collar trim & brooch pin.
+      canvas.drawArc(
+        Rect.fromCenter(center: Offset(frontX, chest.dy - 5 * ts), width: 17 * ts, height: 9 * ts),
+        0.1,
+        math.pi - 0.2,
+        false,
+        Paint()
+          ..color = const Color(0xFFFFD54F).withValues(alpha: 0.9)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2.2 * ts,
+      );
+      _shadedOval(canvas, Offset(chest.dx + 8 * ts, chest.dy + 8 * ts), 2.4 * ts, 2.4 * ts,
+          const Color(0xFFD9382E), spec: 0.72, rim: 0.1, subtleEdge: false);
+      break;
   }
 }
 
@@ -1391,25 +1542,32 @@ void _drawHead3D(
   final double rx = 13.0 * hs;
   final double ry = 15.8 * hs;
 
-  // Muscular neck with sternocleidomastoid highlight & jaw cast shadow.
+  // Muscular neck + trapezius slope connecting into shoulders + jaw shadow.
   final _P2 pnBot = cam.project(chest3 + const _V3(0, -3, 0));
+  final Path traps = Path()
+    ..moveTo(pnBot.pos.dx - 11.5 * hs, pnBot.pos.dy + 2 * hs)
+    ..quadraticBezierTo(pnBot.pos.dx - 6 * hs, pnBot.pos.dy - 4 * hs, ph.pos.dx - 5 * hs, ph.pos.dy + ry * 0.65)
+    ..lineTo(ph.pos.dx + 5 * hs, ph.pos.dy + ry * 0.65)
+    ..quadraticBezierTo(pnBot.pos.dx + 6 * hs, pnBot.pos.dy - 4 * hs, pnBot.pos.dx + 11.5 * hs, pnBot.pos.dy + 2 * hs)
+    ..close();
+  canvas.drawPath(traps, Paint()..color = _skinShadow(skin, 0.20));
   _muscleLimb(
     canvas,
     pnBot.pos,
     ph.pos + Offset(-1.0 * hs, ry * 0.65),
-    6.4 * hs,
+    6.8 * hs,
     5.6 * hs,
-    0.5 * hs,
-    0.5 * hs,
-    _skinShadow(skin, 0.16),
+    0.6 * hs,
+    0.6 * hs,
+    _skinShadow(skin, 0.14),
     isSkin: true,
-    spec: 0.16,
-    shadow: 0.46,
-    rim: 0.22,
+    spec: 0.18,
+    shadow: 0.48,
+    rim: 0.26,
   );
   canvas.drawOval(
-    Rect.fromCenter(center: ph.pos + Offset(1 * hs, ry * 0.85), width: 13 * hs, height: 6 * hs),
-    Paint()..color = _shadowTint.withValues(alpha: 0.36),
+    Rect.fromCenter(center: ph.pos + Offset(1 * hs, ry * 0.85), width: 13.5 * hs, height: 6.2 * hs),
+    Paint()..color = _shadowTint.withValues(alpha: 0.42),
   );
 
   // Realistic oval cranium tapering cleanly to a sculpted jawline & chin.
