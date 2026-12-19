@@ -167,7 +167,12 @@ class FighterPreviewPainter extends CustomPainter {
     canvas.translate(size.width / 2 - 480 * scale,
         size.height * 0.94 - 460 * scale);
     canvas.scale(scale);
-    paintFighter(canvas, preview, frame);
+    paintFighter(
+      canvas,
+      preview,
+      frame,
+      yaw: math.sin(frame * 0.04) * 0.38,
+    );
     canvas.restore();
   }
 

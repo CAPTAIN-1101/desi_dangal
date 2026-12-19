@@ -1,29 +1,39 @@
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 
 import 'package:desi_dangal/data/fighters.dart';
 import 'package:desi_dangal/game/engine/engine.dart';
 
-/// Cartoon vector fighter painter for DESI DANGAL.
+/// Volumetric 3D-shaded fighter painter for DESI DANGAL.
 ///
-/// Draws a ~150px tall fighter standing with feet at (`f.x`, `f.y`) in
-/// logical arena coordinates (960x540, ground y=460). Poses are computed
-/// per [FighterState] as hand/foot targets with two-bone IK elbows/knees,
-/// so every state (idle bounce, walk cycle, punch, kick, grab, special,
-/// super, block, hitstun, knockdown, KO, win) reads clearly. Identity
-/// comes from the fighter's colours + [Accessory]. All original shapes.
+/// Draws a ~150px tall stylized 3D fighter standing with feet at (`f.x`, `f.y`)
+/// in logical arena coordinates (960x540, ground y=460). Local IK poses are
+/// lifted into 3D space, rotated by optional [yaw], perspective-projected, and
+/// depth-sorted, then shaded with a consistent key/rim/bounce lighting rig
+/// using tapered 3D capsules, radial-lit spheres, bevels, cast shadows, and
+/// ambient occlusion. Zero external assets or dependencies.
 
-const Color _outline = Color(0xFF2B2118);
 const double _groundY = 460;
+const double _fov = 520;
+const double _pivotY = -88;
+const Color _shadowTint = Color(0xFF1A1328);
+const Color _warmLight = Color(0xFFFFF8E8);
+const Color _coolRim = Color(0xFFD6EEFF);
 
 Color _c(int argb) => Color(argb);
 
 Color _darken(Color c, double f) =>
-    Color.lerp(c, const Color(0xFF000000), f.clamp(0.0, 1.0).toDouble())!;
+    Color.lerp(c, _shadowTint, f.clamp(0.0, 1.0).toDouble())!;
 
 Color _lighten(Color c, double f) =>
-    Color.lerp(c, const Color(0xFFFFFFFF), f.clamp(0.0, 1.0).toDouble())!;
+    Color.lerp(c, _warmLight, f.clamp(0.0, 1.0).toDouble())!;
+
+Color _rim(Color c, [double f = 0.55]) =>
+    Color.lerp(c, _coolRim, f.clamp(0.0, 1.0).toDouble())!;
+
+Color _outlineOf(Color c) => _darken(c, 0.72).withValues(alpha: 0.78);
 
 double _clamp01(double v) => v.isNaN ? 0 : v.clamp(0.0, 1.0).toDouble();
 
@@ -43,6 +53,56 @@ double _attackCurve(int stateFrames, int totalFrames) {
   return 1 - (q * q * (3 - 2 * q));
 }
 
+// ---------------------------------------------------------------------------
+// Minimal 3D math & camera projection
+// ---------------------------------------------------------------------------
+
+class _V3 {
+  final double x;
+  final double y;
+  final double z;
+  const _V3(this.x, this.y, this.z);
+
+  _V3 operator +(_V3 o) => _V3(x + o.x, y + o.y, z + o.z);
+  _V3 operator -(_V3 o) => _V3(x - o.x, y - o.y, z - o.z);
+  _V3 operator *(double s) => _V3(x * s, y * s, z * s);
+}
+
+class _P2 {
+  final Offset pos;
+  final double z; // camera-space depth (+z = closer to viewer)
+  final double s; // perspective scale factor
+  const _P2(this.pos, this.z, this.s);
+}
+
+class _Cam {
+  final double cosY;
+  final double sinY;
+  final double yaw;
+
+  _Cam(this.yaw)
+      : cosY = math.cos(yaw),
+        sinY = math.sin(yaw);
+
+  _P2 project(_V3 v) {
+    final double rx = v.x * cosY + v.z * sinY;
+    final double rz = -v.x * sinY + v.z * cosY;
+    final double s = (_fov / math.max(180.0, _fov - rz)).clamp(0.68, 1.42);
+    return _P2(
+      Offset(rx * s, _pivotY + (v.y - _pivotY) * s),
+      rz,
+      s,
+    );
+  }
+
+  /// Rotates a unit direction around Y (used for sphere surface features).
+  _V3 rot(_V3 v) => _V3(
+        v.x * cosY + v.z * sinY,
+        v.y,
+        -v.x * sinY + v.z * cosY,
+      );
+}
+
 enum _Expr { normal, angry, grit, hurt, ko, happy, focused }
 
 /// Computed skeleton in local space: origin at feet, +x = facing, y down.
@@ -54,6 +114,10 @@ class _Skeleton {
   Offset farHand = const Offset(18, -98);
   Offset nearFoot = const Offset(20, 0);
   Offset farFoot = const Offset(-22, 0);
+  double nearHandZ = 19;
+  double farHandZ = -18;
+  double nearFootZ = 12;
+  double farFootZ = -12;
   double lean = 0.08;
   double headTilt = 0;
   double aura = 0; // 0..1 flame aura strength
@@ -67,29 +131,64 @@ class _Skeleton {
   _Expr expr = _Expr.normal;
 }
 
-void paintFighter(Canvas canvas, FighterEntity f, int frame) {
+void paintFighter(
+  Canvas canvas,
+  FighterEntity f,
+  int frame, {
+  double yaw = 0.0,
+}) {
   final FighterDef def = f.def;
   final double fx = f.x.toDouble();
   final double fy = f.y.toDouble();
   final double facing = f.facing >= 0 ? 1.0 : -1.0;
   final bool down =
       f.state == FighterState.knockdown || f.state == FighterState.ko;
-
-  // Ground shadow, shrinking/fading as the fighter rises.
-  final double heightAbove = (_groundY - fy).clamp(0.0, 320.0).toDouble();
-  final double shadowW = down
-      ? 150.0
-      : math.max(44.0, 96.0 - heightAbove * 0.16);
-  final double shadowA = 0.34 * (1 - heightAbove / 420).clamp(0.25, 1.0).toDouble();
-  canvas.drawOval(
-    Rect.fromCenter(
-        center: Offset(fx + (down ? -facing * 8 : 0), _groundY + 7),
-        width: shadowW,
-        height: shadowW * 0.20),
-    Paint()..color = const Color(0xFF000000).withValues(alpha: shadowA),
-  );
-
   final _Skeleton s = _pose(f, frame);
+  final _Cam cam = _Cam(down ? yaw * 0.25 : yaw);
+
+  // Soft 3D ground shadow (feathered radial AO + tight core).
+  final double heightAbove = (_groundY - fy).clamp(0.0, 320.0).toDouble();
+  final double shadowScale =
+      (1 - heightAbove / 440).clamp(0.32, 1.0).toDouble();
+  final double shadowW = down ? 174.0 : 118.0 * shadowScale;
+  final double shadowH = shadowW * 0.25;
+  final Offset shadowCenter = Offset(fx + (down ? -facing * 6 : -3 * facing), _groundY + 6);
+  canvas.drawOval(
+    Rect.fromCenter(center: shadowCenter, width: shadowW * 1.28, height: shadowH * 1.35),
+    Paint()
+      ..shader = RadialGradient(
+        colors: <Color>[
+          _shadowTint.withValues(alpha: 0.58 * shadowScale),
+          _shadowTint.withValues(alpha: 0.24 * shadowScale),
+          _shadowTint.withValues(alpha: 0.0),
+        ],
+        stops: const <double>[0.0, 0.56, 1.0],
+      ).createShader(Rect.fromCenter(
+          center: shadowCenter, width: shadowW * 1.28, height: shadowH * 1.35)),
+  );
+  // Crisp foot contact AO ovals when grounded.
+  if (!down && heightAbove < 18) {
+    final double aoA = (1 - heightAbove / 18) * 0.54;
+    for (final _V3 foot in <_V3>[
+      _V3(s.farFoot.dx, s.farFoot.dy, s.farFootZ),
+      _V3(s.nearFoot.dx, s.nearFoot.dy, s.nearFootZ),
+    ]) {
+      if (foot.y > -6) {
+        final _P2 fp = cam.project(foot);
+        final Offset c = Offset(fx + facing * (fp.pos.dx + 4), _groundY + 5 + fp.z * 0.18);
+        canvas.drawOval(
+          Rect.fromCenter(center: c, width: 34 * fp.s, height: 10 * fp.s),
+          Paint()
+            ..shader = RadialGradient(
+              colors: <Color>[
+                _shadowTint.withValues(alpha: aoA),
+                _shadowTint.withValues(alpha: 0.0),
+              ],
+            ).createShader(Rect.fromCenter(center: c, width: 34 * fp.s, height: 10 * fp.s)),
+        );
+      }
+    }
+  }
 
   canvas.save();
   canvas.translate(fx, fy);
@@ -97,25 +196,25 @@ void paintFighter(Canvas canvas, FighterEntity f, int frame) {
 
   if (s.flash > 0.02) {
     canvas.saveLayer(
-      const Rect.fromLTWH(-110, -205, 220, 215),
+      const Rect.fromLTWH(-130, -215, 260, 230),
       Paint(),
     );
-    _drawBody(canvas, def, f, s, frame);
+    _drawBody(canvas, def, f, s, cam, frame);
     canvas.drawRect(
-      const Rect.fromLTWH(-110, -205, 220, 215),
+      const Rect.fromLTWH(-130, -215, 260, 230),
       Paint()
-        ..color = const Color(0xFFFFFFFF).withValues(alpha: s.flash * 0.75)
+        ..color = const Color(0xFFFFFFFF).withValues(alpha: s.flash * 0.72)
         ..blendMode = BlendMode.srcIn,
     );
     canvas.restore();
   } else {
-    _drawBody(canvas, def, f, s, frame);
+    _drawBody(canvas, def, f, s, cam, frame);
   }
   canvas.restore();
 }
 
 // ---------------------------------------------------------------------------
-// Pose computation
+// Pose computation (2D IK preserved for exact gameplay parity + 3D depth)
 // ---------------------------------------------------------------------------
 
 _Skeleton _pose(FighterEntity f, int frame) {
@@ -129,7 +228,7 @@ _Skeleton _pose(FighterEntity f, int frame) {
     s.headTilt = tilt;
     s.chest = s.hip + Offset(math.sin(lean) * 40, -math.cos(lean) * 40);
     final double headLean = lean + tilt;
-    s.head = s.chest + Offset(math.sin(headLean) * 23, -math.cos(headLean) * 23);
+    s.head = s.chest + Offset(math.sin(headLean) * 24, -math.cos(headLean) * 24);
   }
 
   void guardHands(double bob) {
@@ -149,10 +248,10 @@ _Skeleton _pose(FighterEntity f, int frame) {
       final double ph = frame * 0.34;
       setTorso(0, -80 - math.cos(ph).abs() * 2.2, 0.14);
       guardHands(math.sin(ph) * 2.4);
-      s.nearFoot = Offset(math.sin(ph) * 30,
-          -math.max(0.0, math.sin(ph + 1.2)) * 13);
-      s.farFoot = Offset(math.sin(ph + math.pi) * 30,
-          -math.max(0.0, math.sin(ph + math.pi + 1.2)) * 13);
+      s.nearFoot = Offset(
+          math.sin(ph) * 30, -math.max(0.0, math.sin(ph + 1.2)) * 13);
+      s.farFoot = Offset(
+          math.sin(ph + math.pi) * 30, -math.max(0.0, math.sin(ph + math.pi + 1.2)) * 13);
       break;
 
     case FighterState.crouch:
@@ -166,7 +265,7 @@ _Skeleton _pose(FighterEntity f, int frame) {
 
     case FighterState.jump:
       final double p = _clamp01(sf / 42);
-      final double tuck = math.sin(p * math.pi); // tucked mid-flight
+      final double tuck = math.sin(p * math.pi);
       setTorso(0, -82, 0.12);
       s.nearHand = s.chest + Offset(31, -22 + p * 16);
       s.farHand = s.chest + Offset(-27, -16 + p * 12);
@@ -180,6 +279,7 @@ _Skeleton _pose(FighterEntity f, int frame) {
       setTorso(9 * e, -79, 0.09 + 0.30 * e, -0.06 * e);
       s.nearHand = _lerpO(s.chest + const Offset(29, 7),
           s.chest + const Offset(68, 0), e);
+      s.nearHandZ = 19 + 14 * e;
       s.farHand = s.chest + const Offset(15, 15);
       s.nearFoot = Offset(20 + 10 * e, 0);
       s.farFoot = const Offset(-24, 0);
@@ -191,9 +291,9 @@ _Skeleton _pose(FighterEntity f, int frame) {
       final double e =
           _attackCurve(sf, f.currentMove == MoveKind.sweep ? 36 : 25);
       if (f.currentMove == MoveKind.sweep) {
-        // Low crouching sweep along the ground.
         setTorso(4 * e, -52, 0.30 * e + 0.08, -0.06 * e);
         s.nearFoot = _lerpO(const Offset(24, 0), const Offset(84, -4), e);
+        s.nearFootZ = 12 + 12 * e;
         s.farFoot = const Offset(-26, 0);
         s.nearHand = s.chest + const Offset(-24, 26);
         s.farHand = s.chest + const Offset(22, 4);
@@ -205,6 +305,7 @@ _Skeleton _pose(FighterEntity f, int frame) {
       final Offset kickTarget =
           Offset(80, -92 - math.sin(e * math.pi) * 12);
       s.nearFoot = _lerpO(const Offset(20, 0), kickTarget, e);
+      s.nearFootZ = 12 + 16 * e;
       s.farFoot = const Offset(-8, 0);
       s.nearHand = _lerpO(s.chest + const Offset(29, 7),
           s.chest + const Offset(-30, 16), e);
@@ -232,16 +333,15 @@ _Skeleton _pose(FighterEntity f, int frame) {
       s.aura = 0.55;
       s.expr = _Expr.angry;
       if (rush) {
-        // Dashing shoulder/elbow strike wrapped in energy.
         final double e = _attackCurve(sf, 36);
         setTorso(12 * e, -76, 0.14 + 0.34 * e, -0.08 * e);
         s.nearHand = s.chest + Offset(34 + 26 * e, 10);
+        s.nearHandZ = 19 + 14 * e;
         s.farHand = s.chest + const Offset(-16, 20);
         s.nearFoot = Offset(6 + 26 * e, -6 * math.sin(e * math.pi));
         s.farFoot = Offset(-30 + 18 * e, 0);
         s.speedLines = e > 0.4;
       } else {
-        // Charge an energy orb, then thrust it forward.
         if (p < 0.58) {
           final double q = _easeOut(p / 0.58);
           setTorso(-2, -74 - q * 2, 0.20, 0.10);
@@ -249,6 +349,8 @@ _Skeleton _pose(FighterEntity f, int frame) {
           s.nearHand = _lerpO(s.chest + const Offset(29, 7), gather, q);
           s.farHand = _lerpO(
               s.chest + const Offset(18, 17), gather + const Offset(-4, 7), q);
+          s.nearHandZ = 16;
+          s.farHandZ = -8;
           s.orb = 0.25 + 0.75 * q;
         } else {
           final double q = _easeOut((p - 0.58) / 0.42);
@@ -257,6 +359,8 @@ _Skeleton _pose(FighterEntity f, int frame) {
               s.chest + const Offset(60, 8), q);
           s.farHand = _lerpO(s.chest + const Offset(22, 33),
               s.chest + const Offset(54, 18), q);
+          s.nearHandZ = 18;
+          s.farHandZ = -10;
           s.orb = 1.15 - 0.5 * q;
           s.speedLines = q > 0.5;
         }
@@ -276,7 +380,7 @@ _Skeleton _pose(FighterEntity f, int frame) {
       s.nearFoot = Offset(24, -rise * 5);
       s.farFoot = Offset(-24, -rise * 5);
       s.aura = 0.45 + 0.55 * rise;
-      s.orb = rise * 0.8;
+      s.orb = rise * 0.85;
       s.expr = _Expr.angry;
       break;
 
@@ -326,6 +430,10 @@ _Skeleton _pose(FighterEntity f, int frame) {
       s.farHand = Offset(-14, -34 + settle);
       s.nearFoot = const Offset(60, -6);
       s.farFoot = const Offset(50, -1);
+      s.nearHandZ = 8;
+      s.farHandZ = -8;
+      s.nearFootZ = 8;
+      s.farFootZ = -8;
       s.expr = f.state == FighterState.ko ? _Expr.ko : _Expr.hurt;
       break;
 
@@ -344,57 +452,167 @@ _Skeleton _pose(FighterEntity f, int frame) {
 }
 
 // ---------------------------------------------------------------------------
-// Body drawing
+// Core 3D rendering primitives
 // ---------------------------------------------------------------------------
 
-void _drawBody(
-    Canvas canvas, FighterDef def, FighterEntity f, _Skeleton s, int frame) {
-  final Color primary = _c(def.primaryColor);
-  final Color secondary = _c(def.secondaryColor);
-  final Color skin = _c(def.skinColor);
-  final Color accent = _c(def.accentColor);
-  final double healthRatio = f.maxHealth > 0
-      ? _clamp01(f.health / f.maxHealth)
-      : 1.0;
-
-  if (s.aura > 0.02) {
-    _drawAura(canvas, def, s, frame);
+/// Shaded 3D sphere with offset key light, core shadow, bounce rim & specular.
+void _sphere3D(
+  Canvas canvas,
+  Offset center,
+  double r,
+  Color base, {
+  double spec = 0.42,
+  double rim = 0.24,
+  double shadow = 0.42,
+  bool outline = true,
+  double lightX = 0.34,
+  double lightY = -0.38,
+}) {
+  if (r <= 0.3) return;
+  final Rect rect = Rect.fromCircle(center: center, radius: r);
+  canvas.drawCircle(
+    center,
+    r,
+    Paint()
+      ..shader = RadialGradient(
+        center: Alignment(lightX, lightY),
+        focal: Alignment(lightX * 0.85, lightY * 0.85),
+        radius: 1.08,
+        colors: <Color>[
+          _lighten(base, spec),
+          base,
+          _darken(base, shadow),
+          _darken(base, shadow * 0.55).withValues(alpha: 1.0),
+        ],
+        stops: const <double>[0.0, 0.46, 0.84, 1.0],
+      ).createShader(rect),
+  );
+  // Subtle bounce rim on back-bottom crescent.
+  if (rim > 0.02 && r > 3.5) {
+    canvas.drawArc(
+      Rect.fromCircle(center: center, radius: r * 0.88),
+      math.pi * 0.62,
+      math.pi * 0.72,
+      false,
+      Paint()
+        ..color = _rim(base).withValues(alpha: rim)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = math.max(1.0, r * 0.12)
+        ..strokeCap = StrokeCap.round,
+    );
   }
-
-  final Offset nearShoulder = s.chest + const Offset(9, 1);
-  final Offset farShoulder = s.chest + const Offset(-8, 2);
-  final Offset nearHip = s.hip + const Offset(7, 3);
-  final Offset farHip = s.hip + const Offset(-7, 3);
-
-  // Far limbs first (slightly darker for depth).
-  _leg(canvas, farHip, s.farFoot, _darken(secondary, 0.18), accent,
-      lying: s.lying);
-  _arm(canvas, farShoulder, s.farHand, _darken(primary, 0.18),
-      _darken(skin, 0.10), s.openHands);
-  if (def.accessory == Accessory.bat) {
-    _batOnBack(canvas, s, accent);
+  // Glossy specular pill.
+  if (spec > 0.2 && r > 4.0) {
+    canvas.save();
+    canvas.translate(center.dx + lightX * r * 0.82, center.dy + lightY * r * 0.82);
+    canvas.rotate(-0.55);
+    canvas.drawOval(
+      Rect.fromCenter(center: Offset.zero, width: r * 0.52, height: r * 0.28),
+      Paint()..color = const Color(0xFFFFFFFF).withValues(alpha: (spec * 0.72).clamp(0.0, 0.55)),
+    );
+    canvas.restore();
   }
-
-  _torso(canvas, def, s, frame);
-
-  // Near leg over the kurta hem, then head, then near arm.
-  _leg(canvas, nearHip, s.nearFoot, secondary, accent, lying: s.lying);
-  _head(canvas, def, s, frame, healthRatio);
-  _arm(canvas, nearShoulder, s.nearHand, primary, skin, s.openHands);
-  if (def.accessory == Accessory.slipper) {
-    _slipperInHand(canvas, s, accent, frame);
+  if (outline) {
+    canvas.drawCircle(
+      center,
+      r,
+      Paint()
+        ..color = _outlineOf(base)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = (r * 0.11).clamp(1.0, 1.8),
+    );
   }
-
-  if (s.shield) _drawShield(canvas, def, s, frame);
-  if (s.orb > 0.02) _drawOrb(canvas, def, s, frame);
-  if (s.speedLines) _drawSpeedLines(canvas, s, frame);
-  if (healthRatio < 0.38 && !s.lying && f.state != FighterState.win) {
-    _drawSweat(canvas, s, frame);
-  }
-  if (s.lying) _drawDizzyStars(canvas, s, frame, f.state == FighterState.ko);
 }
 
-/// Two-bone IK: joint position for root->target with segment lengths.
+/// Tapered volumetric 3D capsule segment with cross-axial cylindrical shading.
+void _capsule3D(
+  Canvas canvas,
+  Offset a,
+  Offset b,
+  double rA,
+  double rB,
+  Color base, {
+  double spec = 0.28,
+  double shadow = 0.40,
+  bool outline = true,
+  bool highlightLine = true,
+}) {
+  final Offset d = b - a;
+  final double len = d.distance;
+  if (len < 0.8) {
+    _sphere3D(canvas, a, math.max(rA, rB), base, spec: spec, outline: outline);
+    return;
+  }
+  final Offset u = d / len;
+  // Choose normal oriented generally toward upper/front light (+x, -y).
+  Offset n = Offset(-u.dy, u.dx);
+  if (n.dx * 0.65 - n.dy * 0.75 < 0) n = -n;
+
+  final Path path = Path()
+    ..moveTo(a.dx + n.dx * rA, a.dy + n.dy * rA)
+    ..lineTo(b.dx + n.dx * rB, b.dy + n.dy * rB)
+    ..arcToPoint(
+      b - n * rB,
+      radius: Radius.circular(rB),
+      clockwise: (n.dx * u.dy - n.dy * u.dx) < 0,
+    )
+    ..lineTo(a.dx - n.dx * rA, a.dy - n.dy * rA)
+    ..arcToPoint(
+      a + n * rA,
+      radius: Radius.circular(rA),
+      clockwise: (n.dx * u.dy - n.dy * u.dx) < 0,
+    )
+    ..close();
+
+  final double rMid = (rA + rB) * 0.52;
+  final Offset mid = (a + b) * 0.5;
+  final Offset gStart = mid + n * (rMid * 1.05);
+  final Offset gEnd = mid - n * (rMid * 1.05);
+
+  canvas.drawPath(
+    path,
+    Paint()
+      ..shader = ui.Gradient.linear(
+        gStart,
+        gEnd,
+        <Color>[
+          _lighten(base, spec + 0.12),
+          _lighten(base, spec * 0.4),
+          base,
+          _darken(base, shadow),
+          _rim(_darken(base, shadow * 0.48), 0.34),
+        ],
+        const <double>[0.0, 0.24, 0.5, 0.86, 1.0],
+      ),
+  );
+
+  // Soft specular crest ridge along lit side.
+  if (highlightLine && len > 8 && rMid > 3.5) {
+    final Offset ha = a + n * (rA * 0.42) + u * (rA * 0.2);
+    final Offset hb = b + n * (rB * 0.42) - u * (rB * 0.2);
+    canvas.drawLine(
+      ha,
+      hb,
+      Paint()
+        ..color = _lighten(base, 0.72).withValues(alpha: 0.32)
+        ..strokeWidth = math.max(1.2, rMid * 0.24)
+        ..strokeCap = StrokeCap.round,
+    );
+  }
+
+  if (outline) {
+    canvas.drawPath(
+      path,
+      Paint()
+        ..color = _outlineOf(base)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.45
+        ..strokeJoin = StrokeJoin.round,
+    );
+  }
+}
+
+/// 2-bone IK solver in the fighter's local 2D plane.
 Offset _ik(Offset root, Offset target, double l1, double l2, double bend) {
   Offset d = target - root;
   double dist = d.distance;
@@ -411,784 +629,1485 @@ Offset _ik(Offset root, Offset target, double l1, double l2, double bend) {
   return root + unit * a + perp * h;
 }
 
-void _limb(Canvas canvas, Offset a, Offset joint, Offset b, Color upper,
-    Color lower, double wUpper, double wLower) {
-  Paint stroke(Color c, double w) => Paint()
-    ..color = c
-    ..style = PaintingStyle.stroke
-    ..strokeWidth = w
-    ..strokeCap = StrokeCap.round
-    ..strokeJoin = StrokeJoin.round
-    ..isAntiAlias = true;
-  // Outline pass, then colour pass.
-  canvas.drawLine(a, joint, stroke(_outline, wUpper + 4.5));
-  canvas.drawLine(joint, b, stroke(_outline, wLower + 4.5));
-  canvas.drawLine(a, joint, stroke(upper, wUpper));
-  canvas.drawLine(joint, b, stroke(lower, wLower));
-  canvas.drawCircle(joint, wLower * 0.52, Paint()..color = lower);
+// ---------------------------------------------------------------------------
+// Body assembly with 3D depth sorting
+// ---------------------------------------------------------------------------
+
+void _drawBody(
+  Canvas canvas,
+  FighterDef def,
+  FighterEntity f,
+  _Skeleton s,
+  _Cam cam,
+  int frame,
+) {
+  final Color primary = _c(def.primaryColor);
+  final Color secondary = _c(def.secondaryColor);
+  final Color skin = _c(def.skinColor);
+  final Color accent = _c(def.accentColor);
+  final double healthRatio =
+      f.maxHealth > 0 ? _clamp01(f.health / f.maxHealth) : 1.0;
+
+  if (s.aura > 0.02) {
+    _drawAura(canvas, def, s, cam, frame);
+  }
+
+  // Build 3D joint positions.
+  final double zSpan = s.lying ? 6.0 : 14.5;
+  final _V3 chest3 = _V3(s.chest.dx, s.chest.dy, 0);
+  final _V3 hip3 = _V3(s.hip.dx, s.hip.dy, 0);
+  final _V3 head3 = _V3(s.head.dx, s.head.dy, 0);
+
+  final _V3 nearShoulder3 = _V3(s.chest.dx + 4, s.chest.dy + 2, zSpan);
+  final _V3 farShoulder3 = _V3(s.chest.dx - 4, s.chest.dy + 2, -zSpan);
+  final _V3 nearHip3 = _V3(s.hip.dx + 3, s.hip.dy + 3, zSpan * 0.78);
+  final _V3 farHip3 = _V3(s.hip.dx - 3, s.hip.dy + 3, -zSpan * 0.78);
+
+  final _V3 nearFoot3 = _V3(s.nearFoot.dx, s.nearFoot.dy, s.nearFootZ);
+  final _V3 farFoot3 = _V3(s.farFoot.dx, s.farFoot.dy, s.farFootZ);
+  final _V3 nearHand3 = _V3(s.nearHand.dx, s.nearHand.dy, s.nearHandZ);
+  final _V3 farHand3 = _V3(s.farHand.dx, s.farHand.dy, s.farHandZ);
+
+  // Back-half of energy orb if behind front arm.
+  final bool drawBackOrbFirst = s.orb > 0.02;
+  if (drawBackOrbFirst) {
+    _drawOrbBack(canvas, def, s, cam, frame);
+  }
+
+  // Depth-sort limbs relative to torso so 3D yaw turns cleanly.
+  final List<_Part> parts = <_Part>[
+    _Part(
+      cam.project(farShoulder3).z - 2,
+      () => _drawArm3D(canvas, farShoulder3, farHand3, _darken(primary, 0.14),
+          _darken(skin, 0.08), s.openHands, cam, isFar: true),
+    ),
+    _Part(
+      cam.project(farHip3).z - 3,
+      () => _drawLeg3D(canvas, farHip3, farFoot3, _darken(secondary, 0.15),
+          accent, s.lying, cam, isFar: true),
+    ),
+    if (def.accessory == Accessory.bat)
+      _Part(
+        cam.project(chest3 + const _V3(-12, 0, -13)).z,
+        () => _batOnBack(canvas, s, accent, cam),
+      ),
+    _Part(
+      cam.project(chest3).z,
+      () => _drawTorso3D(canvas, def, s, chest3, hip3, nearShoulder3,
+          farShoulder3, nearHip3, farHip3, cam, frame),
+    ),
+    _Part(
+      cam.project(nearHip3).z + 2,
+      () => _drawLeg3D(canvas, nearHip3, nearFoot3, secondary, accent,
+          s.lying, cam, isFar: false),
+    ),
+    _Part(
+      cam.project(head3).z + 3,
+      () => _drawHead3D(canvas, def, s, head3, chest3, cam, frame, healthRatio),
+    ),
+    _Part(
+      cam.project(nearShoulder3).z + 5,
+      () => _drawArm3D(canvas, nearShoulder3, nearHand3, primary, skin,
+          s.openHands, cam, isFar: false),
+    ),
+  ];
+
+  parts.sort((_Part a, _Part b) => a.z.compareTo(b.z));
+  for (final _Part p in parts) {
+    p.draw();
+  }
+
+  if (def.accessory == Accessory.slipper) {
+    _slipperInHand(canvas, nearHand3, accent, cam, frame);
+  }
+  if (s.shield) _drawShield3D(canvas, def, s, cam, frame);
+  if (s.orb > 0.02) _drawOrbFront(canvas, def, s, cam, frame);
+  if (s.speedLines) _drawSpeedLines(canvas, s, cam, frame);
+  if (healthRatio < 0.38 && !s.lying && f.state != FighterState.win) {
+    _drawSweat(canvas, head3, cam, frame);
+  }
+  if (s.lying) _drawDizzyStars(canvas, head3, cam, frame, f.state == FighterState.ko);
 }
 
-void _leg(Canvas canvas, Offset hip, Offset foot, Color pants, Color accent,
-    {required bool lying}) {
-  final Offset ankle = foot + const Offset(-2, -7);
-  final Offset knee = _ik(hip, ankle, 43, 41, lying ? -1 : 1);
-  _limb(canvas, hip, knee, ankle, pants, pants, 16, 13);
-  // Shoe: rounded toe pointing forward, accent sole.
-  final Rect shoe = Rect.fromCenter(
-      center: foot + const Offset(5, -5), width: 29, height: 13);
-  canvas.drawRRect(
-    RRect.fromRectAndRadius(shoe, const Radius.circular(6)),
-    Paint()..color = const Color(0xFF33302C),
-  );
-  canvas.drawRRect(
-    RRect.fromRectAndRadius(shoe, const Radius.circular(6)),
+class _Part {
+  final double z;
+  final void Function() draw;
+  const _Part(this.z, this.draw);
+}
+
+void _drawLeg3D(
+  Canvas canvas,
+  _V3 hip3,
+  _V3 foot3,
+  Color pants,
+  Color accent,
+  bool lying,
+  _Cam cam, {
+  required bool isFar,
+}) {
+  final Offset ankle2D = Offset(foot3.x - 2, foot3.y - 7);
+  // In y-down coordinates, bend = -1 pushes standing knees forward (+x) and
+  // lying knees gently upward (-y).
+  final Offset knee2D = _ik(Offset(hip3.x, hip3.y), ankle2D, 43, 41, -1);
+  final _V3 knee3 = _V3(knee2D.dx, knee2D.dy, (hip3.z + foot3.z) * 0.5 + (isFar ? -3 : 3));
+  final _V3 ankle3 = _V3(ankle2D.dx, ankle2D.dy, foot3.z);
+
+  final _P2 pHip = cam.project(hip3);
+  final _P2 pKnee = cam.project(knee3);
+  final _P2 pAnkle = cam.project(ankle3);
+  final _P2 pFoot = cam.project(foot3);
+
+  // Tapered thigh & shin capsules blended smoothly at the knee (no ball seam).
+  _capsule3D(canvas, pHip.pos, pKnee.pos, 10.2 * pHip.s, 7.8 * pKnee.s, pants,
+      spec: isFar ? 0.14 : 0.22, shadow: isFar ? 0.46 : 0.36);
+  _capsule3D(canvas, pKnee.pos, pAnkle.pos, 7.6 * pKnee.s, 6.4 * pAnkle.s, pants,
+      spec: isFar ? 0.14 : 0.22, shadow: isFar ? 0.46 : 0.36);
+  // Subtle knee fill so bent silhouette stays seamless without shiny marble look.
+  canvas.drawCircle(
+    pKnee.pos,
+    6.9 * pKnee.s,
     Paint()
-      ..color = _outline
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 2.2,
+      ..shader = RadialGradient(
+        center: const Alignment(0.35, -0.3),
+        colors: <Color>[
+          _lighten(pants, isFar ? 0.08 : 0.16),
+          pants,
+          _darken(pants, isFar ? 0.38 : 0.28),
+        ],
+      ).createShader(Rect.fromCircle(center: pKnee.pos, radius: 6.9 * pKnee.s)),
   );
-  canvas.drawLine(foot + const Offset(-8, -1.5), foot + const Offset(18, -1.5),
+
+  // Rolled trouser cuff rim above shoe.
+  canvas.drawOval(
+    Rect.fromCenter(center: pAnkle.pos + Offset(0, -1.5 * pAnkle.s), width: 13.5 * pAnkle.s, height: 6.8 * pAnkle.s),
+    Paint()..color = _darken(pants, 0.22),
+  );
+
+  // Sculpted 3D shoe.
+  final double ss = pFoot.s;
+  final Offset sc = pFoot.pos + Offset(5 * ss, -5 * ss);
+  // Outsole bottom bevel.
+  final Rect soleRect =
+      Rect.fromCenter(center: sc + Offset(0, 3.2 * ss), width: 31 * ss, height: 10.5 * ss);
+  canvas.drawRRect(
+    RRect.fromRectAndRadius(soleRect, Radius.circular(5 * ss)),
+    Paint()
+      ..shader = LinearGradient(
+        begin: Alignment.topCenter,
+        end: Alignment.bottomCenter,
+        colors: <Color>[_lighten(accent, 0.18), accent, _darken(accent, 0.42)],
+      ).createShader(soleRect),
+  );
+  // Upper rounded shoe shell.
+  final Rect upperRect =
+      Rect.fromCenter(center: sc + Offset(-0.5 * ss, -1.5 * ss), width: 29 * ss, height: 13 * ss);
+  final Color shoeBase = isFar ? const Color(0xFF2B2830) : const Color(0xFF3A353E);
+  canvas.drawRRect(
+    RRect.fromRectAndRadius(upperRect, Radius.circular(6.5 * ss)),
+    Paint()
+      ..shader = RadialGradient(
+        center: const Alignment(0.35, -0.55),
+        radius: 1.05,
+        colors: <Color>[
+          _lighten(shoeBase, 0.38),
+          shoeBase,
+          _darken(shoeBase, 0.55),
+        ],
+      ).createShader(upperRect),
+  );
+  // Glossy toe cap highlight.
+  canvas.drawOval(
+    Rect.fromCenter(center: sc + Offset(7.5 * ss, -4.5 * ss), width: 10 * ss, height: 4 * ss),
+    Paint()..color = const Color(0xFFFFFFFF).withValues(alpha: isFar ? 0.22 : 0.45),
+  );
+  // Lace dashes.
+  for (int i = 0; i < 2; i++) {
+    final Offset l = sc + Offset((0 + i * 3.5) * ss, (-6.2 + i * 0.6) * ss);
+    canvas.drawLine(
+      l,
+      l + Offset(3 * ss, 0.5 * ss),
       Paint()
-        ..color = accent
-        ..strokeWidth = 3.4
-        ..strokeCap = StrokeCap.round);
-  canvas.drawLine(foot + const Offset(0, -10), foot + const Offset(10, -10),
-      Paint()
-        ..color = const Color(0xFFFFFFFF).withValues(alpha: 0.75)
-        ..strokeWidth = 2.4
-        ..strokeCap = StrokeCap.round);
+        ..color = const Color(0xFFFFFFFF).withValues(alpha: 0.72)
+        ..strokeWidth = 1.6 * ss
+        ..strokeCap = StrokeCap.round,
+    );
+  }
+  canvas.drawRRect(
+    RRect.fromRectAndRadius(upperRect, Radius.circular(6.5 * ss)),
+    Paint()
+      ..color = _outlineOf(shoeBase)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.35 * ss,
+  );
 }
 
-void _arm(Canvas canvas, Offset shoulder, Offset hand, Color sleeve,
-    Color skin, bool openHand) {
-  // Elbows bend down/back.
-  final Offset elbow = _ik(shoulder, hand, 34, 32, -1);
-  _limb(canvas, shoulder, elbow, hand, sleeve, skin, 14, 11.5);
-  // Sleeve cuff.
-  canvas.drawCircle(elbow, 8, Paint()..color = sleeve);
+void _drawArm3D(
+  Canvas canvas,
+  _V3 shoulder3,
+  _V3 hand3,
+  Color sleeve,
+  Color skin,
+  bool openHand,
+  _Cam cam, {
+  required bool isFar,
+}) {
+  // In y-down coordinates, bend = +1 drops elbows naturally down/back.
+  final Offset elbow2D =
+      _ik(Offset(shoulder3.x, shoulder3.y), Offset(hand3.x, hand3.y), 34, 32, 1);
+  final _V3 elbow3 =
+      _V3(elbow2D.dx, elbow2D.dy, (shoulder3.z + hand3.z) * 0.5 + (isFar ? -4 : 5));
+
+  final _P2 pShoulder = cam.project(shoulder3);
+  final _P2 pElbow = cam.project(elbow3);
+  final _P2 pHand = cam.project(hand3);
+
+  // Rounded 3D shoulder deltoid cap.
+  _sphere3D(canvas, pShoulder.pos, 8.8 * pShoulder.s, sleeve,
+      spec: isFar ? 0.12 : 0.22, shadow: isFar ? 0.44 : 0.34, outline: false);
+
+  // Upper arm sleeve.
+  _capsule3D(canvas, pShoulder.pos, pElbow.pos, 8.4 * pShoulder.s, 7.2 * pElbow.s,
+      sleeve, spec: isFar ? 0.14 : 0.24, shadow: isFar ? 0.46 : 0.36);
+
+  // Subtle dark cuff cavity at elbow so the forearm emerges cleanly from the sleeve.
   canvas.drawCircle(
-      elbow,
-      8,
-      Paint()
-        ..color = _outline
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 2);
-  // Fist / open palm.
-  final double r = openHand ? 9.5 : 8.5;
-  canvas.drawCircle(hand, r, Paint()..color = skin);
-  canvas.drawCircle(
-      hand,
-      r,
-      Paint()
-        ..color = _outline
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 2.2);
+    pElbow.pos,
+    7.4 * pElbow.s,
+    Paint()..color = _darken(sleeve, 0.48),
+  );
+  // Forearm skin.
+  _capsule3D(canvas, pElbow.pos, pHand.pos, 6.2 * pElbow.s, 5.4 * pHand.s, skin,
+      spec: isFar ? 0.18 : 0.30, shadow: isFar ? 0.44 : 0.34);
+
+  // Sculpted 3D hand / fist.
+  final double hs = pHand.s;
+  final double r = (openHand ? 9.4 : 8.8) * hs;
+  _sphere3D(canvas, pHand.pos, r, skin, spec: isFar ? 0.18 : 0.30, rim: 0.22);
+
   if (openHand) {
     for (int i = -1; i <= 1; i++) {
-      canvas.drawLine(
-        hand + Offset(6, i * 5.0),
-        hand + Offset(14, i * 7.0),
-        Paint()
-          ..color = skin
-          ..strokeWidth = 4.4
-          ..strokeCap = StrokeCap.round,
-      );
+      final Offset tip = pHand.pos + Offset(13.0 * hs, i * 6.2 * hs);
+      _capsule3D(canvas, pHand.pos + Offset(3 * hs, i * 3.4 * hs), tip,
+          2.7 * hs, 2.1 * hs, skin, spec: 0.26, outline: true, highlightLine: false);
     }
   } else {
-    // Knuckle lines.
-    canvas.drawArc(
-      Rect.fromCircle(center: hand + const Offset(2, 0), radius: 5),
-      -1.1,
-      2.2,
-      false,
-      Paint()
-        ..color = _darken(skin, 0.25)
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 1.8,
+    // Subtle curled knuckle ridges + thumb bump.
+    for (int i = -1; i <= 1; i++) {
+      _sphere3D(
+        canvas,
+        pHand.pos + Offset(4.4 * hs, i * 3.4 * hs),
+        3.0 * hs,
+        _lighten(skin, 0.04),
+        spec: 0.16,
+        rim: 0.04,
+        outline: false,
+      );
+    }
+    _sphere3D(
+      canvas,
+      pHand.pos + Offset(0.8 * hs, -5.0 * hs),
+      3.5 * hs,
+      _lighten(skin, 0.04),
+      spec: 0.18,
+      rim: 0.08,
     );
   }
 }
 
-void _torso(Canvas canvas, FighterDef def, _Skeleton s, int frame) {
+void _drawTorso3D(
+  Canvas canvas,
+  FighterDef def,
+  _Skeleton s,
+  _V3 chest3,
+  _V3 hip3,
+  _V3 nearShoulder3,
+  _V3 farShoulder3,
+  _V3 nearHip3,
+  _V3 farHip3,
+  _Cam cam,
+  int frame,
+) {
   final Color primary = _c(def.primaryColor);
   final Color accent = _c(def.accentColor);
-  final Offset chest = s.chest;
-  final Offset hip = s.hip;
 
-  // Kurta/shirt body with a flared hem.
+  final _P2 pChest = cam.project(chest3);
+  final _P2 pHip = cam.project(hip3);
+  final _P2 pNS = cam.project(nearShoulder3);
+  final _P2 pFS = cam.project(farShoulder3);
+  final _P2 pNH = cam.project(nearHip3);
+  final _P2 pFH = cam.project(farHip3);
+
+  final double ts = (pChest.s + pHip.s) * 0.5;
+  final double halfChest = math.max(15.5, (pNS.pos.dx - pFS.pos.dx).abs() * 0.5 + 11.5) * ts;
+  final double halfHip = math.max(16.0, (pNH.pos.dx - pFH.pos.dx).abs() * 0.5 + 12.5) * ts;
+  final double hemW = halfHip + 6.5 * ts;
+
+  // Dark hollow interior visible under the flared kurta hem (gives real fabric depth).
+  final Offset hemCenter = pHip.pos + Offset(0, 18.5 * ts);
+  if (!s.lying) {
+    canvas.drawOval(
+      Rect.fromCenter(center: hemCenter, width: hemW * 2.0, height: 11.5 * ts),
+      Paint()..color = _darken(primary, 0.68),
+    );
+  }
+
+  // Barrel-shaped 3D kurta body.
   final Path body = Path()
-    ..moveTo(chest.dx - 15, chest.dy - 3)
+    ..moveTo(pChest.pos.dx - halfChest, pChest.pos.dy - 3 * ts)
     ..quadraticBezierTo(
-        chest.dx, chest.dy - 9, chest.dx + 15, chest.dy - 4)
-    ..lineTo(hip.dx + 16, hip.dy + 2)
-    ..lineTo(hip.dx + 21, hip.dy + 18)
-    ..quadraticBezierTo(hip.dx, hip.dy + 24, hip.dx - 21, hip.dy + 18)
-    ..lineTo(hip.dx - 16, hip.dy + 2)
+        pChest.pos.dx, pChest.pos.dy - 11.5 * ts, pChest.pos.dx + halfChest, pChest.pos.dy - 3 * ts)
+    ..quadraticBezierTo(
+        pHip.pos.dx + halfHip, pHip.pos.dy - 4 * ts, pHip.pos.dx + hemW, hemCenter.dy)
+    ..quadraticBezierTo(
+        pHip.pos.dx, hemCenter.dy + 9.5 * ts, pHip.pos.dx - hemW, hemCenter.dy)
+    ..quadraticBezierTo(
+        pHip.pos.dx - halfHip, pHip.pos.dy - 4 * ts, pChest.pos.dx - halfChest, pChest.pos.dy - 3 * ts)
     ..close();
-  canvas.drawPath(body, Paint()..color = primary);
-  // Far-side shading.
+
+  final Rect bRect = body.getBounds();
+  // 5-stop cylindrical horizontal lighting across the chest.
+  canvas.drawPath(
+    body,
+    Paint()
+      ..shader = LinearGradient(
+        begin: Alignment.centerLeft,
+        end: Alignment.centerRight,
+        colors: <Color>[
+          _rim(_darken(primary, 0.36), 0.34),
+          _darken(primary, 0.42),
+          primary,
+          _lighten(primary, 0.30),
+          _darken(primary, 0.14),
+        ],
+        stops: const <double>[0.0, 0.22, 0.54, 0.78, 1.0],
+      ).createShader(bRect),
+  );
+
   canvas.save();
   canvas.clipPath(body);
-  canvas.drawRect(
-    Rect.fromLTWH(chest.dx - 24, chest.dy - 12, 22, 76),
-    Paint()..color = const Color(0xFF000000).withValues(alpha: 0.16),
+  // Soft chest highlight pillow.
+  final double frontShift = cam.sinY * 9 + 5;
+  canvas.drawOval(
+    Rect.fromCenter(
+      center: pChest.pos + Offset(frontShift * ts, 10 * ts),
+      width: halfChest * 1.05,
+      height: 24 * ts,
+    ),
+    Paint()
+      ..shader = RadialGradient(
+        colors: <Color>[
+          _lighten(primary, 0.55).withValues(alpha: 0.38),
+          _lighten(primary, 0.2).withValues(alpha: 0.0),
+        ],
+      ).createShader(Rect.fromCenter(
+        center: pChest.pos + Offset(frontShift * ts, 10 * ts),
+        width: halfChest * 1.05,
+        height: 24 * ts,
+      )),
   );
-  // Chest highlight stripe.
+  // Ambient occlusion shadow under sash and subtle vertical cloth folds.
   canvas.drawRect(
-    Rect.fromLTWH(chest.dx + 9, chest.dy - 8, 5, 62),
-    Paint()..color = const Color(0xFFFFFFFF).withValues(alpha: 0.14),
+    Rect.fromLTWH(bRect.left, pHip.pos.dy + 2 * ts, bRect.width, 10 * ts),
+    Paint()
+      ..shader = LinearGradient(
+        begin: Alignment.topCenter,
+        end: Alignment.bottomCenter,
+        colors: <Color>[
+          _shadowTint.withValues(alpha: 0.36),
+          _shadowTint.withValues(alpha: 0.0),
+        ],
+      ).createShader(Rect.fromLTWH(bRect.left, pHip.pos.dy + 2 * ts, bRect.width, 10 * ts)),
+  );
+  for (int i = -1; i <= 1; i++) {
+    final double fx = pHip.pos.dx + i * (hemW * 0.44);
+    canvas.drawLine(
+      Offset(fx, pHip.pos.dy + 8 * ts),
+      Offset(fx + i * 3 * ts, hemCenter.dy + 4 * ts),
+      Paint()
+        ..color = _darken(primary, 0.45).withValues(alpha: 0.22)
+        ..strokeWidth = 2.6 * ts
+        ..strokeCap = StrokeCap.round,
+    );
+  }
+  // Subtle chin/head cast shadow onto upper chest.
+  canvas.drawOval(
+    Rect.fromCenter(
+      center: pChest.pos + Offset(0, -5 * ts),
+      width: 24 * ts,
+      height: 12 * ts,
+    ),
+    Paint()..color = _shadowTint.withValues(alpha: 0.24),
   );
   canvas.restore();
-  canvas.drawPath(
-      body,
-      Paint()
-        ..color = _outline
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 2.6
-        ..strokeJoin = StrokeJoin.round);
 
-  // V-neck + button placket.
-  final Path vneck = Path()
-    ..moveTo(chest.dx - 7, chest.dy - 7)
-    ..lineTo(chest.dx + 8, chest.dy - 7)
-    ..lineTo(chest.dx + 1, chest.dy + 9)
-    ..close();
-  canvas.drawPath(vneck, Paint()..color = _darken(primary, 0.3));
   canvas.drawPath(
-      vneck,
-      Paint()
-        ..color = accent
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 2.2);
+    body,
+    Paint()
+      ..color = _outlineOf(primary)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.6 * ts
+      ..strokeJoin = StrokeJoin.round,
+  );
+
+  // V-neck collar bevel + dark interior + 3D spherical buttons.
+  final double frontX = pChest.pos.dx + (cam.cosY * 3.5 + cam.sinY * 8.0) * ts;
+  final Path vneck = Path()
+    ..moveTo(frontX - 7.5 * ts, pChest.pos.dy - 7.5 * ts)
+    ..lineTo(frontX + 7.5 * ts, pChest.pos.dy - 7.5 * ts)
+    ..lineTo(frontX + 0.5 * ts, pChest.pos.dy + 10.5 * ts)
+    ..close();
+  canvas.drawPath(
+    vneck,
+    Paint()
+      ..shader = LinearGradient(
+        begin: Alignment.topCenter,
+        end: Alignment.bottomCenter,
+        colors: <Color>[_darken(primary, 0.58), _darken(primary, 0.3)],
+      ).createShader(vneck.getBounds()),
+  );
+  canvas.drawPath(
+    vneck,
+    Paint()
+      ..color = _lighten(accent, 0.1)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2.4 * ts
+      ..strokeJoin = StrokeJoin.round,
+  );
   for (int i = 0; i < 3; i++) {
-    final double t = 0.32 + i * 0.2;
-    final Offset p = _lerpO(chest, hip, t) + const Offset(1, 4);
-    canvas.drawCircle(p, 2.1, Paint()..color = _lighten(accent, 0.15));
+    final double t = 0.36 + i * 0.18;
+    final Offset bp = Offset(
+      _lerp(frontX, pHip.pos.dx + (cam.cosY * 2 + cam.sinY * 6) * ts, t),
+      _lerp(pChest.pos.dy, pHip.pos.dy, t) + 3 * ts,
+    );
+    _sphere3D(canvas, bp, 2.5 * ts, _lighten(accent, 0.25),
+        spec: 0.55, rim: 0.0, shadow: 0.35, outline: false);
   }
 
-  // Belt / sash with a fluttering tail at the back.
+  // Thick wrapped 3D sash / belt.
   final Path sash = Path()
-    ..moveTo(hip.dx - 17, hip.dy - 4)
-    ..lineTo(hip.dx + 17, hip.dy - 1)
-    ..lineTo(hip.dx + 18, hip.dy + 9)
-    ..lineTo(hip.dx - 18, hip.dy + 6)
+    ..moveTo(pHip.pos.dx - halfHip - 1.5 * ts, pHip.pos.dy - 4.5 * ts)
+    ..quadraticBezierTo(
+        pHip.pos.dx, pHip.pos.dy + 0.5 * ts, pHip.pos.dx + halfHip + 1.5 * ts, pHip.pos.dy - 2.5 * ts)
+    ..lineTo(pHip.pos.dx + halfHip + 2.5 * ts, pHip.pos.dy + 8.5 * ts)
+    ..quadraticBezierTo(
+        pHip.pos.dx, pHip.pos.dy + 11.5 * ts, pHip.pos.dx - halfHip - 2.5 * ts, pHip.pos.dy + 6.5 * ts)
     ..close();
-  canvas.drawPath(sash, Paint()..color = accent);
   canvas.drawPath(
-      sash,
-      Paint()
-        ..color = _outline
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 2.2
-        ..strokeJoin = StrokeJoin.round);
-  canvas.drawCircle(hip + const Offset(13, 4), 5,
-      Paint()..color = _darken(accent, 0.18));
+    sash,
+    Paint()
+      ..shader = LinearGradient(
+        begin: Alignment.topCenter,
+        end: Alignment.bottomCenter,
+        colors: <Color>[
+          _lighten(accent, 0.34),
+          accent,
+          _darken(accent, 0.42),
+        ],
+      ).createShader(sash.getBounds()),
+  );
+  canvas.drawPath(
+    sash,
+    Paint()
+      ..color = _outlineOf(accent)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.4 * ts
+      ..strokeJoin = StrokeJoin.round,
+  );
+  // Sculpted sash knot sphere + fluttering shaded ribbon tail.
+  _sphere3D(
+    canvas,
+    pHip.pos + Offset(12 * cam.cosY * ts, 4 * ts),
+    5.4 * ts,
+    accent,
+    spec: 0.36,
+    rim: 0.2,
+  );
   final double flutter = math.sin(frame * 0.22) * 4;
   final Path tail = Path()
-    ..moveTo(hip.dx - 16, hip.dy + 4)
-    ..quadraticBezierTo(hip.dx - 30, hip.dy + 14 + flutter,
-        hip.dx - 27, hip.dy + 30 + flutter)
-    ..lineTo(hip.dx - 17, hip.dy + 26)
-    ..quadraticBezierTo(hip.dx - 19, hip.dy + 14, hip.dx - 12, hip.dy + 8)
+    ..moveTo(pHip.pos.dx - halfHip + 2 * ts, pHip.pos.dy + 3 * ts)
+    ..quadraticBezierTo(
+      pHip.pos.dx - halfHip - 14 * ts,
+      pHip.pos.dy + (14 + flutter) * ts,
+      pHip.pos.dx - halfHip - 10 * ts,
+      pHip.pos.dy + (31 + flutter) * ts,
+    )
+    ..lineTo(pHip.pos.dx - halfHip - 1 * ts, pHip.pos.dy + (27 + flutter * 0.7) * ts)
+    ..quadraticBezierTo(
+      pHip.pos.dx - halfHip - 3 * ts,
+      pHip.pos.dy + 14 * ts,
+      pHip.pos.dx - halfHip + 6 * ts,
+      pHip.pos.dy + 7 * ts,
+    )
     ..close();
-  canvas.drawPath(tail, Paint()..color = _darken(accent, 0.1));
+  canvas.drawPath(
+    tail,
+    Paint()
+      ..shader = LinearGradient(
+        begin: Alignment.topLeft,
+        end: Alignment.bottomRight,
+        colors: <Color>[_lighten(accent, 0.14), _darken(accent, 0.34)],
+      ).createShader(tail.getBounds()),
+  );
 
   if (def.accessory == Accessory.laptopBag) {
-    _laptopBag(canvas, def, s);
+    _laptopBag3D(canvas, def, chest3, hip3, cam);
   }
 }
 
-void _laptopBag(Canvas canvas, FighterDef def, _Skeleton s) {
+void _laptopBag3D(Canvas canvas, FighterDef def, _V3 chest3, _V3 hip3, _Cam cam) {
   final Color accent = _c(def.accentColor);
-  // Diagonal strap across the torso.
-  canvas.drawLine(
-    s.chest + const Offset(-11, -4),
-    s.hip + const Offset(15, 8),
+  final _P2 sTop = cam.project(chest3 + const _V3(-6, -3, 14));
+  final _P2 sBot = cam.project(hip3 + const _V3(13, 8, 12));
+  // Tubular leather strap across chest.
+  _capsule3D(canvas, sTop.pos, sBot.pos, 3.2 * sTop.s, 3.2 * sBot.s,
+      const Color(0xFF473E36), spec: 0.28, outline: true, highlightLine: true);
+
+  // 3D extruded messenger bag box at far hip.
+  final _P2 bp = cam.project(hip3 + const _V3(-25, 13, -10));
+  final double bs = bp.s;
+  final double w = 32 * bs;
+  final double h = 26 * bs;
+  final double d = 9 * bs;
+  final Rect front = Rect.fromCenter(center: bp.pos, width: w, height: h);
+
+  // Depth side face (right/left side depending on yaw).
+  final Path sideFace = Path()
+    ..moveTo(front.left, front.top)
+    ..lineTo(front.left - d, front.top + d * 0.4)
+    ..lineTo(front.left - d, front.bottom + d * 0.4)
+    ..lineTo(front.left, front.bottom)
+    ..close();
+  canvas.drawPath(sideFace, Paint()..color = const Color(0xFF2D2722));
+  // Bottom thickness face.
+  final Path botFace = Path()
+    ..moveTo(front.left, front.bottom)
+    ..lineTo(front.left - d, front.bottom + d * 0.4)
+    ..lineTo(front.right - d, front.bottom + d * 0.4)
+    ..lineTo(front.right, front.bottom)
+    ..close();
+  canvas.drawPath(botFace, Paint()..color = const Color(0xFF241F1B));
+  // Front face.
+  canvas.drawRRect(
+    RRect.fromRectAndRadius(front, Radius.circular(4 * bs)),
     Paint()
-      ..color = const Color(0xFF3A332C)
-      ..strokeWidth = 6
+      ..shader = const LinearGradient(
+        begin: Alignment.topLeft,
+        end: Alignment.bottomRight,
+        colors: <Color>[Color(0xFF665C4E), Color(0xFF453D34)],
+      ).createShader(front),
+  );
+  // Cast shadow beneath flap.
+  canvas.drawRect(
+    Rect.fromLTWH(front.left + 1, front.top + 11 * bs, w - 2, 5 * bs),
+    Paint()..color = _shadowTint.withValues(alpha: 0.35),
+  );
+  // Curved top flap.
+  final Rect flap = Rect.fromLTWH(front.left, front.top, w, 12.5 * bs);
+  canvas.drawRRect(
+    RRect.fromRectAndRadius(flap, Radius.circular(4 * bs)),
+    Paint()
+      ..shader = const LinearGradient(
+        begin: Alignment.topCenter,
+        end: Alignment.bottomCenter,
+        colors: <Color>[Color(0xFF7D705F), Color(0xFF564C40)],
+      ).createShader(flap),
+  );
+  // Metallic bevelled buckle clasp.
+  final Rect clasp = Rect.fromCenter(
+      center: Offset(front.center.dx, front.top + 12.5 * bs),
+      width: 11 * bs,
+      height: 7 * bs);
+  canvas.drawRRect(
+    RRect.fromRectAndRadius(clasp, Radius.circular(2 * bs)),
+    Paint()
+      ..shader = LinearGradient(
+        begin: Alignment.topLeft,
+        end: Alignment.bottomRight,
+        colors: <Color>[_lighten(accent, 0.48), accent, _darken(accent, 0.4)],
+      ).createShader(clasp),
+  );
+  canvas.drawRRect(
+    RRect.fromRectAndRadius(front, Radius.circular(4 * bs)),
+    Paint()
+      ..color = const Color(0xFF211C18)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.3 * bs,
+  );
+}
+
+void _batOnBack(Canvas canvas, _Skeleton s, Color accent, _Cam cam) {
+  final _P2 p = cam.project(_V3(s.chest.dx - 10, s.chest.dy + 4, -14));
+  final double bs = p.s;
+  canvas.save();
+  canvas.translate(p.pos.dx, p.pos.dy);
+  canvas.rotate(-0.62);
+  // Cylindrical rubber grip handle.
+  final Rect handle = Rect.fromLTWH(-3.6 * bs, -58 * bs, 7.2 * bs, 30 * bs);
+  canvas.drawRRect(
+    RRect.fromRectAndRadius(handle, Radius.circular(3.5 * bs)),
+    Paint()
+      ..shader = const LinearGradient(
+        begin: Alignment.centerLeft,
+        end: Alignment.centerRight,
+        colors: <Color>[Color(0xFF6B5D4D), Color(0xFF2C231B), Color(0xFF473A2E)],
+      ).createShader(handle),
+  );
+  // 3D beveled side edge of the willow blade.
+  canvas.drawRRect(
+    RRect.fromRectAndRadius(
+      Rect.fromLTWH(-13 * bs, -31 * bs, 21 * bs, 66 * bs),
+      Radius.circular(6 * bs),
+    ),
+    Paint()..color = const Color(0xFF9C6931),
+  );
+  // Sunlit front blade face with central ridge shading.
+  final Rect blade = Rect.fromLTWH(-9.5 * bs, -32 * bs, 19.5 * bs, 66 * bs);
+  canvas.drawRRect(
+    RRect.fromRectAndRadius(blade, Radius.circular(6.5 * bs)),
+    Paint()
+      ..shader = const LinearGradient(
+        begin: Alignment.centerLeft,
+        end: Alignment.centerRight,
+        colors: <Color>[
+          Color(0xFFE0A960),
+          Color(0xFFF6C983),
+          Color(0xFFCC8F49),
+        ],
+      ).createShader(blade),
+  );
+  // Painted accent band.
+  final Rect band = Rect.fromLTWH(-9.5 * bs, 8 * bs, 19.5 * bs, 9 * bs);
+  canvas.drawRect(
+    band,
+    Paint()
+      ..shader = LinearGradient(
+        colors: <Color>[_darken(accent, 0.25), _lighten(accent, 0.28), _darken(accent, 0.2)],
+      ).createShader(band),
+  );
+  canvas.drawLine(
+    Offset(0, -28 * bs),
+    Offset(0, 30 * bs),
+    Paint()
+      ..color = const Color(0xFFFFE5B8).withValues(alpha: 0.65)
+      ..strokeWidth = 2.0 * bs,
+  );
+  canvas.drawRRect(
+    RRect.fromRectAndRadius(blade, Radius.circular(6.5 * bs)),
+    Paint()
+      ..color = _outlineOf(const Color(0xFFD9A05B))
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.3 * bs,
+  );
+  canvas.restore();
+}
+
+void _slipperInHand(Canvas canvas, _V3 hand3, Color accent, _Cam cam, int frame) {
+  final _P2 p = cam.project(hand3);
+  final double ss = p.s;
+  canvas.save();
+  canvas.translate(p.pos.dx, p.pos.dy);
+  canvas.rotate(-0.5 + math.sin(frame * 0.18) * 0.08);
+  // Extruded thick rubber sole side wall.
+  canvas.drawOval(
+    Rect.fromCenter(center: Offset(8 * ss, 4 * ss), width: 37 * ss, height: 14.5 * ss),
+    Paint()..color = _darken(accent, 0.45),
+  );
+  // Top footbed surface with radial concavity gradient.
+  final Rect sole =
+      Rect.fromCenter(center: Offset(9 * ss, 0), width: 36 * ss, height: 14 * ss);
+  canvas.drawOval(
+    sole,
+    Paint()
+      ..shader = RadialGradient(
+        center: const Alignment(0.25, -0.35),
+        colors: <Color>[_lighten(accent, 0.34), accent, _darken(accent, 0.25)],
+      ).createShader(sole),
+  );
+  canvas.drawOval(
+    sole,
+    Paint()
+      ..color = _outlineOf(accent)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.3 * ss,
+  );
+  // Strap cast shadow.
+  canvas.drawLine(
+    Offset(19 * ss, 2 * ss),
+    Offset(8 * ss, -4 * ss),
+    Paint()
+      ..color = _shadowTint.withValues(alpha: 0.28)
+      ..strokeWidth = 4 * ss
       ..strokeCap = StrokeCap.round,
   );
-  // Bag at the far hip.
-  final Rect bag = Rect.fromLTWH(s.hip.dx - 42, s.hip.dy - 2, 36, 30);
-  canvas.drawRRect(
-    RRect.fromRectAndRadius(bag, const Radius.circular(6)),
-    Paint()..color = const Color(0xFF4A4238),
-  );
-  canvas.drawRRect(
-    RRect.fromRectAndRadius(bag, const Radius.circular(6)),
-    Paint()
-      ..color = _outline
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 2.2,
-  );
-  canvas.drawRect(Rect.fromLTWH(bag.left, bag.top, bag.width, 12),
-      Paint()..color = const Color(0xFF5B5142));
-  canvas.drawRRect(
-    RRect.fromRectAndRadius(
-        Rect.fromCenter(
-            center: Offset(bag.center.dx, bag.top + 13),
-            width: 12,
-            height: 8),
-        const Radius.circular(2)),
-    Paint()..color = accent,
-  );
-  canvas.drawArc(
-    Rect.fromLTWH(bag.left + 9, bag.top - 9, 18, 12),
-    math.pi,
-    math.pi,
-    false,
-    Paint()
-      ..color = const Color(0xFF3A332C)
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 3.4,
-  );
-}
-
-void _batOnBack(Canvas canvas, _Skeleton s, Color accent) {
-  canvas.save();
-  canvas.translate(s.chest.dx - 9, s.chest.dy + 4);
-  canvas.rotate(-0.62);
-  // Handle peeking over the shoulder, blade down the back.
-  canvas.drawRRect(
-    RRect.fromRectAndRadius(
-        const Rect.fromLTWH(-3.5, -58, 7, 30), const Radius.circular(3)),
-    Paint()..color = const Color(0xFF3A2E22),
-  );
-  canvas.drawRRect(
-    RRect.fromRectAndRadius(
-        const Rect.fromLTWH(-10, -32, 20, 66), const Radius.circular(7)),
-    Paint()..color = const Color(0xFFD9A05B),
-  );
-  canvas.drawRRect(
-    RRect.fromRectAndRadius(
-        const Rect.fromLTWH(-10, -32, 20, 66), const Radius.circular(7)),
-    Paint()
-      ..color = _outline
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 2.2,
-  );
-  canvas.drawRect(const Rect.fromLTWH(-10, 8, 20, 9),
-      Paint()..color = accent);
-  canvas.drawLine(const Offset(0, -28), const Offset(0, 30),
-      Paint()
-        ..color = const Color(0xFFB57F3E)
-        ..strokeWidth = 2.4);
-  canvas.restore();
-}
-
-void _slipperInHand(Canvas canvas, _Skeleton s, Color accent, int frame) {
-  canvas.save();
-  canvas.translate(s.nearHand.dx, s.nearHand.dy);
-  canvas.rotate(-0.5 + math.sin(frame * 0.18) * 0.08);
-  // Sole.
-  canvas.drawOval(
-    Rect.fromCenter(center: const Offset(9, 0), width: 36, height: 14),
-    Paint()..color = accent,
-  );
-  canvas.drawOval(
-    Rect.fromCenter(center: const Offset(9, 0), width: 36, height: 14),
-    Paint()
-      ..color = _outline
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 2.2,
-  );
-  // Toe post + straps.
-  canvas.drawLine(const Offset(20, 0), const Offset(8, -7),
-      Paint()
-        ..color = _darken(accent, 0.25)
-        ..strokeWidth = 4
-        ..strokeCap = StrokeCap.round);
-  canvas.drawLine(const Offset(20, 0), const Offset(8, 7),
-      Paint()
-        ..color = _darken(accent, 0.25)
-        ..strokeWidth = 4
-        ..strokeCap = StrokeCap.round);
-  canvas.drawCircle(const Offset(20, 0), 3.4,
-      Paint()..color = const Color(0xFFFFF3C4));
+  // 3D arched rubber straps.
+  _capsule3D(canvas, Offset(20 * ss, 0), Offset(8 * ss, -7 * ss),
+      2.2 * ss, 2.0 * ss, _darken(accent, 0.16), spec: 0.4, outline: false);
+  _capsule3D(canvas, Offset(20 * ss, 0), Offset(8 * ss, 7 * ss),
+      2.2 * ss, 2.0 * ss, _darken(accent, 0.16), spec: 0.4, outline: false);
+  _sphere3D(canvas, Offset(20 * ss, 0), 3.4 * ss, const Color(0xFFFFF3C4),
+      spec: 0.65, rim: 0.0, outline: false);
   canvas.restore();
 }
 
 // ---------------------------------------------------------------------------
-// Head, face, accessories
+// 3D Head, spherical face projection, and sculpted accessories
 // ---------------------------------------------------------------------------
 
-void _head(Canvas canvas, FighterDef def, _Skeleton s, int frame,
-    double healthRatio) {
+void _drawHead3D(
+  Canvas canvas,
+  FighterDef def,
+  _Skeleton s,
+  _V3 head3,
+  _V3 chest3,
+  _Cam cam,
+  int frame,
+  double healthRatio,
+) {
   final Color skin = _c(def.skinColor);
   final Color hair = _c(def.hairColor);
-  final Offset h = s.head;
-  const double r = 17.5;
+  final _P2 ph = cam.project(head3);
+  final double hs = ph.s;
+  final double r = 18.0 * hs;
 
-  // Neck.
-  canvas.drawRect(
-    Rect.fromCenter(
-        center: Offset(h.dx - 2, h.dy + r - 2), width: 13, height: 14),
-    Paint()..color = _darken(skin, 0.12),
+  // Cylindrical 3D neck connecting head to chest.
+  final _P2 pnBot = cam.project(chest3 + const _V3(0, -4, 0));
+  _capsule3D(
+    canvas,
+    pnBot.pos,
+    ph.pos + Offset(-1.5 * hs, r * 0.72),
+    6.4 * hs,
+    5.8 * hs,
+    _darken(skin, 0.12),
+    spec: 0.22,
+    shadow: 0.46,
+    outline: false,
+  );
+  // Chin cast shadow onto neck.
+  canvas.drawOval(
+    Rect.fromCenter(center: ph.pos + Offset(0, r * 0.9), width: 14 * hs, height: 6 * hs),
+    Paint()..color = _shadowTint.withValues(alpha: 0.32),
   );
 
-  // Face.
-  canvas.drawCircle(h, r, Paint()..color = skin);
-  canvas.drawCircle(
-      h,
-      r,
-      Paint()
-        ..color = _outline
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 2.6);
-  // Ear.
-  canvas.drawCircle(h + const Offset(-6, 2), 4.6,
-      Paint()..color = _darken(skin, 0.08));
-  canvas.drawCircle(
-      h + const Offset(-6, 2),
-      4.6,
-      Paint()
-        ..color = _outline
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 1.8);
-  // Cheek blush / bruise.
-  if (s.expr == _Expr.happy || s.expr == _Expr.normal) {
-    canvas.drawCircle(h + const Offset(9, 6), 4.4,
-        Paint()..color = const Color(0xFFFF8FA3).withValues(alpha: 0.35));
-  }
-  if (healthRatio < 0.35) {
-    canvas.drawCircle(h + const Offset(8, 3), 5,
-        Paint()..color = const Color(0xFF7B5EA7).withValues(alpha: 0.4));
+  // Sculpted 3D head sphere.
+  _sphere3D(canvas, ph.pos, r, skin, spec: 0.36, rim: 0.30, shadow: 0.42,
+      lightX: 0.36, lightY: -0.40);
+
+  // Subsurface cheek blush / bruise.
+  final _V3 cheekV = cam.rot(const _V3(10.5, 5.5, 11.5));
+  if (cheekV.z > -4) {
+    final Offset ck = ph.pos + Offset(cheekV.x * hs, cheekV.y * hs);
+    if (s.expr == _Expr.happy || s.expr == _Expr.normal) {
+      canvas.drawCircle(
+        ck,
+        5.5 * hs,
+        Paint()
+          ..shader = RadialGradient(
+            colors: <Color>[
+              const Color(0xFFFF7B98).withValues(alpha: 0.38),
+              const Color(0xFFFF7B98).withValues(alpha: 0.0),
+            ],
+          ).createShader(Rect.fromCircle(center: ck, radius: 5.5 * hs)),
+      );
+    }
+    if (healthRatio < 0.35) {
+      canvas.drawCircle(
+        ck + Offset(-1 * hs, -3 * hs),
+        5.8 * hs,
+        Paint()
+          ..shader = RadialGradient(
+            colors: <Color>[
+              const Color(0xFF7B5EA7).withValues(alpha: 0.45),
+              const Color(0xFF7B5EA7).withValues(alpha: 0.0),
+            ],
+          ).createShader(Rect.fromCircle(center: ck + Offset(-1 * hs, -3 * hs), radius: 5.8 * hs)),
+      );
+    }
   }
 
-  _face(canvas, def, s, frame);
-  _hairAndAccessory(canvas, def, s, frame);
+  // 3D near ear with subtle shaded inner shell (softened contour).
+  final _V3 earV = cam.rot(const _V3(-6, 2, 16));
+  if (earV.z > -2) {
+    final Offset ep = ph.pos + Offset(earV.x * hs, earV.y * hs);
+    _sphere3D(canvas, ep, 4.1 * hs, _darken(skin, 0.08), spec: 0.12, rim: 0.06, outline: false);
+    canvas.drawCircle(
+      ep + Offset(0.5 * hs, 0.4 * hs),
+      1.6 * hs,
+      Paint()..color = _darken(skin, 0.34).withValues(alpha: 0.55),
+    );
+  }
+
+  // Subtle ambient shadow cast by hair / hat rim across upper forehead.
+  canvas.save();
+  canvas.clipPath(Path()..addOval(Rect.fromCircle(center: ph.pos, radius: r)));
+  canvas.drawOval(
+    Rect.fromCenter(center: ph.pos + Offset(1 * hs, -r * 0.56), width: r * 2.1, height: r * 0.9),
+    Paint()..color = _shadowTint.withValues(alpha: 0.22),
+  );
+  canvas.restore();
+
+  _drawFace3D(canvas, def, s, ph.pos, hs, r, cam, hair);
+  _drawHairAndAccessory3D(canvas, def, s, ph.pos, hs, r, cam, frame);
 }
 
-void _face(Canvas canvas, FighterDef def, _Skeleton s, int frame) {
-  final Offset h = s.head;
-  final Color hair = _c(def.hairColor);
+void _drawFace3D(
+  Canvas canvas,
+  FighterDef def,
+  _Skeleton s,
+  Offset h,
+  double hs,
+  double r,
+  _Cam cam,
+  Color hair,
+) {
+  final Color skin = _c(def.skinColor);
   final Paint ink = Paint()
-    ..color = const Color(0xFF241A12)
+    ..color = const Color(0xFF241914)
     ..style = PaintingStyle.stroke
-    ..strokeWidth = 2.4
+    ..strokeWidth = 2.3 * hs
     ..strokeCap = StrokeCap.round;
-  final Offset eye = h + const Offset(7.5, -2.5);
 
-  switch (s.expr) {
-    case _Expr.ko:
-      // X eye.
-      canvas.drawLine(eye + const Offset(-4, -4), eye + const Offset(4, 4), ink);
-      canvas.drawLine(eye + const Offset(4, -4), eye + const Offset(-4, 4), ink);
-      break;
-    case _Expr.hurt:
-      // Squeezed > eye.
-      canvas.drawLine(eye + const Offset(-4, -4.5), eye + const Offset(3.5, 0), ink);
-      canvas.drawLine(eye + const Offset(3.5, 0), eye + const Offset(-4, 4.5), ink);
-      break;
-    case _Expr.happy:
-      // Upward arc eye.
-      canvas.drawArc(Rect.fromCircle(center: eye, radius: 4.6), math.pi * 1.08,
-          math.pi * 0.84, false, ink);
-      break;
-    case _Expr.normal:
-    case _Expr.angry:
-    case _Expr.grit:
-    case _Expr.focused:
-      canvas.drawOval(
-        Rect.fromCenter(center: eye, width: 8.4, height: 10),
-        Paint()..color = const Color(0xFFFFFFFF),
-      );
-      canvas.drawOval(
-        Rect.fromCenter(center: eye, width: 8.4, height: 10),
-        Paint()
-          ..color = _outline
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 1.7,
-      );
-      final double lookX = s.expr == _Expr.focused ? 2.2 : 1.6;
-      canvas.drawCircle(eye + Offset(lookX, 0.4), 2.7,
-          Paint()..color = const Color(0xFF241A12));
-      canvas.drawCircle(eye + Offset(lookX + 0.9, -0.8), 0.95,
-          Paint()..color = const Color(0xFFFFFFFF));
-      break;
+  // Spherical surface point helper (relative to head center).
+  Offset surf(double x, double y, double z) {
+    final _V3 rv = cam.rot(_V3(x, y, z));
+    return h + Offset(rv.x * hs, rv.y * hs);
   }
 
-  // Eyebrow.
+  bool frontVisible(double x, double y, double z) =>
+      cam.rot(_V3(x, y, z)).z > -5.5;
+
+  // Draw single 3D eye (near full + peeking far eye for true 3/4 curvature).
+  void drawEye(double x, double y, double z, double widthScale) {
+    if (!frontVisible(x, y, z)) return;
+    final Offset e = surf(x, y, z);
+    final double ew = 8.6 * widthScale * hs;
+    final double eh = 10.2 * hs;
+    switch (s.expr) {
+      case _Expr.ko:
+        canvas.drawLine(e + Offset(-3.5 * widthScale * hs, -4 * hs),
+            e + Offset(3.5 * widthScale * hs, 4 * hs), ink);
+        canvas.drawLine(e + Offset(3.5 * widthScale * hs, -4 * hs),
+            e + Offset(-3.5 * widthScale * hs, 4 * hs), ink);
+        break;
+      case _Expr.hurt:
+        canvas.drawLine(e + Offset(-3.5 * widthScale * hs, -4.5 * hs),
+            e + Offset(3.5 * widthScale * hs, 0), ink);
+        canvas.drawLine(e + Offset(3.5 * widthScale * hs, 0),
+            e + Offset(-3.5 * widthScale * hs, 4.5 * hs), ink);
+        break;
+      case _Expr.happy:
+        canvas.drawArc(
+          Rect.fromCenter(center: e, width: ew, height: eh * 0.85),
+          math.pi * 1.08,
+          math.pi * 0.84,
+          false,
+          ink,
+        );
+        break;
+      case _Expr.normal:
+      case _Expr.angry:
+      case _Expr.grit:
+      case _Expr.focused:
+        // Recessed eye socket AO.
+        canvas.drawOval(
+          Rect.fromCenter(center: e + Offset(0, -0.5 * hs), width: ew * 1.25, height: eh * 1.18),
+          Paint()..color = _darken(skin, 0.30).withValues(alpha: 0.45),
+        );
+        final Rect eyeRect = Rect.fromCenter(center: e, width: ew, height: eh);
+        // Glossy eyeball sphere shaded under upper eyelid.
+        canvas.drawOval(
+          eyeRect,
+          Paint()
+            ..shader = const LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: <Color>[
+                Color(0xFFD0D5E4),
+                Color(0xFFFFFFFF),
+                Color(0xFFF3F0EC),
+              ],
+              stops: <double>[0.0, 0.32, 1.0],
+            ).createShader(eyeRect),
+        );
+        canvas.drawOval(
+          eyeRect,
+          Paint()
+            ..color = const Color(0xFF2B2118)
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 1.4 * hs,
+        );
+        final double lookX = (s.expr == _Expr.focused ? 1.9 : 1.3) * widthScale * hs;
+        final Offset pup = e + Offset(lookX, 0.4 * hs);
+        _sphere3D(canvas, pup, 2.75 * hs, const Color(0xFF2B1C12),
+            spec: 0.15, rim: 0.12, outline: false);
+        // Crisp bright catchlight sparkle.
+        canvas.drawCircle(
+          pup + Offset(0.95 * hs, -1.05 * hs),
+          1.15 * hs,
+          Paint()..color = const Color(0xFFFFFFFF),
+        );
+        break;
+    }
+  }
+
+  // Far eye peeks slightly around the cheek curve + near eye is full.
+  drawEye(14.8, -2.6, -2.0, 0.56);
+  drawEye(7.8, -2.6, 12.6, 1.0);
+
+  // Sculpted 3D eyebrows.
   final Paint brow = Paint()
-    ..color = hair
+    ..color = _darken(hair, 0.1)
     ..style = PaintingStyle.stroke
-    ..strokeWidth = 3.4
+    ..strokeWidth = 3.5 * hs
     ..strokeCap = StrokeCap.round;
-  final double browY = h.dy - 10;
+  final Offset bL = surf(1.2, -10.5, 13.8);
+  final Offset bR = surf(13.2, -10.5, 10.6);
   switch (s.expr) {
     case _Expr.angry:
     case _Expr.grit:
-      canvas.drawLine(Offset(h.dx + 1, browY - 2.5),
-          Offset(h.dx + 13, browY + 2.5), brow);
+      canvas.drawLine(bL + Offset(0, -2.4 * hs), bR + Offset(0, 2.4 * hs), brow);
       break;
     case _Expr.happy:
       canvas.drawArc(
-          Rect.fromCenter(
-              center: Offset(h.dx + 7, browY + 1), width: 13, height: 8),
-          math.pi * 1.1,
-          math.pi * 0.8,
-          false,
-          brow);
+        Rect.fromCenter(center: (bL + bR) * 0.5 + Offset(0, 1.5 * hs), width: 13 * hs, height: 8 * hs),
+        math.pi * 1.1,
+        math.pi * 0.8,
+        false,
+        brow,
+      );
       break;
     case _Expr.hurt:
     case _Expr.ko:
-      canvas.drawLine(Offset(h.dx + 1, browY + 2),
-          Offset(h.dx + 13, browY - 3), brow);
+      canvas.drawLine(bL + Offset(0, 2.2 * hs), bR + Offset(0, -2.8 * hs), brow);
       break;
     case _Expr.normal:
     case _Expr.focused:
-      canvas.drawLine(
-          Offset(h.dx + 1.5, browY), Offset(h.dx + 12.5, browY - 0.8), brow);
+      canvas.drawLine(bL, bR + Offset(0, -0.8 * hs), brow);
       break;
   }
 
-  // Nose.
-  canvas.drawLine(h + const Offset(15.5, 1), h + const Offset(13.5, 5),
-      Paint()
-        ..color = _darken(_c(def.skinColor), 0.3)
-        ..strokeWidth = 2.2
-        ..strokeCap = StrokeCap.round);
+  // 3D sculpted nose tip sphere + underside shadow.
+  final Offset noseTip = surf(17.2, 2.2, 4.4);
+  canvas.drawCircle(
+    noseTip + Offset(-0.8 * hs, 1.8 * hs),
+    2.6 * hs,
+    Paint()..color = _darken(skin, 0.34).withValues(alpha: 0.45),
+  );
+  _sphere3D(canvas, noseTip, 3.0 * hs, _lighten(skin, 0.05),
+      spec: 0.18, rim: 0.08, outline: false);
 
-  // Moustache for pagri / crown / laptop-bag characters.
+  // Volumetric moustache for pagri / crown / laptop-bag characters.
   final bool moustache = def.accessory == Accessory.pagri ||
       def.accessory == Accessory.crown ||
       def.accessory == Accessory.laptopBag;
   if (moustache && s.expr != _Expr.ko) {
+    final Offset mL = surf(3.0, 9.2, 13.5);
+    final Offset mC = surf(10.5, 6.8, 13.2);
+    final Offset mR = surf(16.8, 9.6, 6.5);
     final Path mo = Path()
-      ..moveTo(h.dx + 3, h.dy + 8.5)
-      ..quadraticBezierTo(h.dx + 10, h.dy + 6.5, h.dx + 16, h.dy + 9.5)
-      ..quadraticBezierTo(h.dx + 10, h.dy + 12, h.dx + 3, h.dy + 11)
-      ..close();
-    canvas.drawPath(mo, Paint()..color = hair);
-  }
-  // Regal beard for the crowned boss.
-  if (def.accessory == Accessory.crown) {
-    final Path beard = Path()
-      ..moveTo(h.dx - 14, h.dy + 2)
-      ..quadraticBezierTo(h.dx - 12, h.dy + 20, h.dx + 2, h.dy + 23)
-      ..quadraticBezierTo(h.dx + 14, h.dy + 20, h.dx + 15, h.dy + 7)
-      ..quadraticBezierTo(h.dx + 8, h.dy + 13, h.dx, h.dy + 13)
-      ..quadraticBezierTo(h.dx - 9, h.dy + 13, h.dx - 14, h.dy + 2)
+      ..moveTo(mL.dx, mL.dy)
+      ..quadraticBezierTo(mC.dx, mC.dy, mR.dx, mR.dy)
+      ..quadraticBezierTo(mC.dx, mC.dy + 5.8 * hs, mL.dx, mL.dy + 2.6 * hs)
       ..close();
     canvas.drawPath(
-        beard, Paint()..color = hair.withValues(alpha: 0.92));
+      mo,
+      Paint()
+        ..shader = LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: <Color>[_lighten(hair, 0.25), hair, _darken(hair, 0.4)],
+        ).createShader(mo.getBounds()),
+    );
+  }
+
+  // Regal shaded beard for the boss.
+  if (def.accessory == Accessory.crown) {
+    final Path beard = Path()
+      ..moveTo(surf(-12, 3, 12).dx, surf(-12, 3, 12).dy)
+      ..quadraticBezierTo(surf(-9, 21, 9).dx, surf(-9, 21, 9).dy,
+          surf(3, 24, 10).dx, surf(3, 24, 10).dy)
+      ..quadraticBezierTo(surf(14, 21, 8).dx, surf(14, 21, 8).dy,
+          surf(15, 7, 7).dx, surf(15, 7, 7).dy)
+      ..quadraticBezierTo(surf(8, 13, 11).dx, surf(8, 13, 11).dy,
+          surf(0, 13, 12).dx, surf(0, 13, 12).dy)
+      ..quadraticBezierTo(surf(-8, 13, 12).dx, surf(-8, 13, 12).dy,
+          surf(-12, 3, 12).dx, surf(-12, 3, 12).dy)
+      ..close();
+    canvas.drawPath(
+      beard,
+      Paint()
+        ..shader = LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: <Color>[_lighten(hair, 0.16), hair, _darken(hair, 0.42)],
+        ).createShader(beard.getBounds()),
+    );
   }
 
   // Mouth.
-  final Offset mouth = h + const Offset(9.5, 10.5);
+  final Offset mouth = surf(10.0, 11.2, 11.8);
   switch (s.expr) {
     case _Expr.happy:
-      canvas.drawArc(Rect.fromCenter(center: mouth, width: 13, height: 11),
-          0.15 * math.pi, 0.7 * math.pi, false, ink..strokeWidth = 2.8);
+      canvas.drawArc(
+        Rect.fromCenter(center: mouth, width: 13 * hs, height: 10.5 * hs),
+        0.15 * math.pi,
+        0.7 * math.pi,
+        false,
+        ink..strokeWidth = 2.6 * hs,
+      );
       break;
     case _Expr.grit:
-      final Rect teeth =
-          Rect.fromCenter(center: mouth, width: 12, height: 6.5);
-      canvas.drawRRect(RRect.fromRectAndRadius(teeth, const Radius.circular(2)),
-          Paint()..color = const Color(0xFFFFFFFF));
+      final Rect teeth = Rect.fromCenter(center: mouth, width: 12 * hs, height: 6.5 * hs);
       canvas.drawRRect(
-          RRect.fromRectAndRadius(teeth, const Radius.circular(2)),
-          Paint()
-            ..color = _outline
-            ..style = PaintingStyle.stroke
-            ..strokeWidth = 1.8);
+        RRect.fromRectAndRadius(teeth, Radius.circular(2.2 * hs)),
+        Paint()
+          ..shader = const LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: <Color>[Color(0xFFFFFFFF), Color(0xFFD5D2CB)],
+          ).createShader(teeth),
+      );
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(teeth, Radius.circular(2.2 * hs)),
+        Paint()
+          ..color = const Color(0xFF2B2118)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.4 * hs,
+      );
       for (int i = 1; i < 3; i++) {
-        canvas.drawLine(Offset(teeth.left + i * 4, teeth.top),
-            Offset(teeth.left + i * 4, teeth.bottom),
-            Paint()
-              ..color = const Color(0xFFB9B2A6)
-              ..strokeWidth = 1.4);
+        canvas.drawLine(
+          Offset(teeth.left + i * 4 * hs, teeth.top),
+          Offset(teeth.left + i * 4 * hs, teeth.bottom),
+          Paint()
+            ..color = const Color(0xFFA8A095)
+            ..strokeWidth = 1.2 * hs,
+        );
       }
       break;
     case _Expr.hurt:
     case _Expr.ko:
+      final Rect mRect = Rect.fromCenter(center: mouth, width: 8.6 * hs, height: 10.5 * hs);
       canvas.drawOval(
-        Rect.fromCenter(center: mouth, width: 8.5, height: 10.5),
-        Paint()..color = const Color(0xFF6E2B2B),
+        mRect,
+        Paint()
+          ..shader = const RadialGradient(
+            colors: <Color>[Color(0xFF9C3535), Color(0xFF3E1418)],
+          ).createShader(mRect),
       );
       canvas.drawOval(
-        Rect.fromCenter(
-            center: mouth + const Offset(0, 2.6), width: 5.5, height: 4),
-        Paint()..color = const Color(0xFFE56B7A),
+        Rect.fromCenter(center: mouth + Offset(0, 2.8 * hs), width: 5.5 * hs, height: 4 * hs),
+        Paint()..color = const Color(0xFFF07887),
       );
       break;
     case _Expr.angry:
-      canvas.drawLine(mouth + const Offset(-5, 1.5),
-          mouth + const Offset(5, -1), ink);
+      canvas.drawLine(
+        mouth + Offset(-5 * hs, 1.5 * hs),
+        mouth + Offset(5 * hs, -1 * hs),
+        ink,
+      );
       break;
     case _Expr.normal:
     case _Expr.focused:
-      canvas.drawArc(Rect.fromCenter(center: mouth, width: 10, height: 8),
-          0.2 * math.pi, 0.55 * math.pi, false, ink);
+      canvas.drawArc(
+        Rect.fromCenter(center: mouth, width: 10 * hs, height: 7.5 * hs),
+        0.2 * math.pi,
+        0.55 * math.pi,
+        false,
+        ink,
+      );
       break;
   }
 }
 
-void _hairAndAccessory(
-    Canvas canvas, FighterDef def, _Skeleton s, int frame) {
-  final Offset h = s.head;
+void _drawHairAndAccessory3D(
+  Canvas canvas,
+  FighterDef def,
+  _Skeleton s,
+  Offset h,
+  double hs,
+  double r,
+  _Cam cam,
+  int frame,
+) {
   final Color hair = _c(def.hairColor);
   final Color accent = _c(def.accentColor);
-  const double r = 17.5;
 
   void hairCap() {
     final Path cap = Path()
-      ..moveTo(h.dx - r + 1, h.dy + 3)
-      ..arcToPoint(Offset(h.dx + r - 3, h.dy - 6),
-          radius: const Radius.circular(r + 1.5), clockwise: true)
-      ..quadraticBezierTo(h.dx + 8, h.dy - 13, h.dx + 2, h.dy - 10)
-      ..quadraticBezierTo(h.dx - 4, h.dy - 14, h.dx - 9, h.dy - 9)
-      ..quadraticBezierTo(h.dx - 14, h.dy - 4, h.dx - r + 1, h.dy + 3)
+      ..moveTo(h.dx - r + 1 * hs, h.dy + 3 * hs)
+      ..arcToPoint(Offset(h.dx + r - 2.5 * hs, h.dy - 6 * hs),
+          radius: Radius.circular(r + 1.8 * hs), clockwise: true)
+      ..quadraticBezierTo(h.dx + 8 * hs, h.dy - 13 * hs, h.dx + 2 * hs, h.dy - 10 * hs)
+      ..quadraticBezierTo(h.dx - 4 * hs, h.dy - 14 * hs, h.dx - 9 * hs, h.dy - 9 * hs)
+      ..quadraticBezierTo(h.dx - 14 * hs, h.dy - 4 * hs, h.dx - r + 1 * hs, h.dy + 3 * hs)
       ..close();
-    canvas.drawPath(cap, Paint()..color = hair);
+    final Rect cr = cap.getBounds();
     canvas.drawPath(
-        cap,
-        Paint()
-          ..color = _outline
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 2.2
-          ..strokeJoin = StrokeJoin.round);
+      cap,
+      Paint()
+        ..shader = RadialGradient(
+          center: const Alignment(0.25, -0.5),
+          radius: 1.1,
+          colors: <Color>[_lighten(hair, 0.36), hair, _darken(hair, 0.45)],
+        ).createShader(cr),
+    );
+    // Anisotropic glossy hair sheen arc.
+    canvas.drawArc(
+      Rect.fromCircle(center: h, radius: r * 0.84),
+      math.pi * 1.18,
+      math.pi * 0.56,
+      false,
+      Paint()
+        ..color = _lighten(hair, 0.65).withValues(alpha: 0.45)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 3.0 * hs
+        ..strokeCap = StrokeCap.round,
+    );
+    canvas.drawPath(
+      cap,
+      Paint()
+        ..color = _outlineOf(hair)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.4 * hs
+        ..strokeJoin = StrokeJoin.round,
+    );
   }
 
   switch (def.accessory) {
     case Accessory.pagri:
-      // Wrapped turban with fold lines, jewel and a hanging tail.
-      final Path wrap = Path()
-        ..moveTo(h.dx - 21, h.dy - 4)
-        ..quadraticBezierTo(h.dx - 24, h.dy - 26, h.dx - 4, h.dy - 33)
-        ..quadraticBezierTo(h.dx + 18, h.dy - 36, h.dx + 21, h.dy - 18)
-        ..quadraticBezierTo(h.dx + 22, h.dy - 7, h.dx + 14, h.dy - 5)
-        ..quadraticBezierTo(h.dx, h.dy - 10, h.dx - 21, h.dy - 4)
+      // Draped back tail behind the turban.
+      final Path tail = Path()
+        ..moveTo(h.dx - 19 * hs, h.dy - 8 * hs)
+        ..quadraticBezierTo(h.dx - 27 * hs, h.dy + 8 * hs, h.dx - 23 * hs, h.dy + 24 * hs)
+        ..lineTo(h.dx - 13 * hs, h.dy + 20 * hs)
+        ..quadraticBezierTo(h.dx - 16 * hs, h.dy + 4 * hs, h.dx - 12 * hs, h.dy - 6 * hs)
         ..close();
-      canvas.drawPath(wrap, Paint()..color = accent);
       canvas.drawPath(
-          wrap,
-          Paint()
-            ..color = _outline
-            ..style = PaintingStyle.stroke
-            ..strokeWidth = 2.4
-            ..strokeJoin = StrokeJoin.round);
+        tail,
+        Paint()
+          ..shader = LinearGradient(
+            colors: <Color>[_lighten(accent, 0.14), _darken(accent, 0.38)],
+          ).createShader(tail.getBounds()),
+      );
+      // Multi-fold puffy 3D turban volume.
+      final Path wrap = Path()
+        ..moveTo(h.dx - 22 * hs, h.dy - 4 * hs)
+        ..quadraticBezierTo(h.dx - 25 * hs, h.dy - 27 * hs, h.dx - 4 * hs, h.dy - 34 * hs)
+        ..quadraticBezierTo(h.dx + 19 * hs, h.dy - 37 * hs, h.dx + 22 * hs, h.dy - 18 * hs)
+        ..quadraticBezierTo(h.dx + 23 * hs, h.dy - 7 * hs, h.dx + 14 * hs, h.dy - 5 * hs)
+        ..quadraticBezierTo(h.dx, h.dy - 10 * hs, h.dx - 22 * hs, h.dy - 4 * hs)
+        ..close();
+      canvas.drawPath(
+        wrap,
+        Paint()
+          ..shader = RadialGradient(
+            center: const Alignment(0.32, -0.45),
+            radius: 1.08,
+            colors: <Color>[
+              _lighten(accent, 0.38),
+              accent,
+              _darken(accent, 0.42),
+            ],
+          ).createShader(wrap.getBounds()),
+      );
+      // Sculpted cloth fold ridges (bright top + dark valley).
       for (int i = 0; i < 3; i++) {
+        final Rect fr = Rect.fromCenter(
+          center: Offset(h.dx - 2 * hs, h.dy - (9 + i * 3.5) * hs),
+          width: (41 - i * 7) * hs,
+          height: (33 - i * 6) * hs,
+        );
         canvas.drawArc(
-          Rect.fromCenter(
-              center: Offset(h.dx - 2, h.dy - 8 - i * 2),
-              width: 40 - i * 7,
-              height: 34 - i * 6),
+          fr,
           math.pi * 1.12,
           math.pi * 0.76,
           false,
           Paint()
-            ..color = _darken(accent, 0.22)
+            ..color = _darken(accent, 0.42).withValues(alpha: 0.65)
             ..style = PaintingStyle.stroke
-            ..strokeWidth = 2.4,
+            ..strokeWidth = 3.0 * hs,
+        );
+        canvas.drawArc(
+          fr.shift(Offset(0, -1.6 * hs)),
+          math.pi * 1.16,
+          math.pi * 0.66,
+          false,
+          Paint()
+            ..color = _lighten(accent, 0.42).withValues(alpha: 0.55)
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 1.8 * hs,
         );
       }
-      // Front jewel + plume.
-      canvas.drawCircle(h + const Offset(10, -20), 4.6,
-          Paint()..color = _c(def.projectileColor));
-      canvas.drawCircle(
-          h + const Offset(10, -20),
-          4.6,
-          Paint()
-            ..color = const Color(0xFFFFD166)
-            ..style = PaintingStyle.stroke
-            ..strokeWidth = 2);
+      // Shaded plume feather.
       final double sway = math.sin(frame * 0.14) * 2.4;
       final Path plume = Path()
-        ..moveTo(h.dx + 10, h.dy - 24)
-        ..quadraticBezierTo(h.dx + 16 + sway, h.dy - 40, h.dx + 24 + sway,
-            h.dy - 42)
-        ..quadraticBezierTo(h.dx + 15 + sway, h.dy - 33, h.dx + 13, h.dy - 23)
+        ..moveTo(h.dx + 10 * hs, h.dy - 24 * hs)
+        ..quadraticBezierTo(h.dx + (16 + sway) * hs, h.dy - 41 * hs,
+            h.dx + (25 + sway) * hs, h.dy - 43 * hs)
+        ..quadraticBezierTo(h.dx + (15 + sway) * hs, h.dy - 33 * hs,
+            h.dx + 13 * hs, h.dy - 23 * hs)
         ..close();
-      canvas.drawPath(plume, Paint()..color = _lighten(accent, 0.3));
-      // Tail cloth behind.
-      final Path tail = Path()
-        ..moveTo(h.dx - 19, h.dy - 8)
-        ..quadraticBezierTo(h.dx - 27, h.dy + 8, h.dx - 23, h.dy + 24)
-        ..lineTo(h.dx - 13, h.dy + 20)
-        ..quadraticBezierTo(h.dx - 16, h.dy + 4, h.dx - 12, h.dy - 6)
-        ..close();
-      canvas.drawPath(tail, Paint()..color = _darken(accent, 0.12));
+      canvas.drawPath(
+        plume,
+        Paint()
+          ..shader = LinearGradient(
+            begin: Alignment.bottomLeft,
+            end: Alignment.topRight,
+            colors: <Color>[accent, _lighten(accent, 0.62)],
+          ).createShader(plume.getBounds()),
+      );
+      // Faceted front jewel sphere in gold bezel.
+      final Offset jw = h + Offset(10 * hs, -20 * hs);
+      _sphere3D(canvas, jw, 5.4 * hs, const Color(0xFFFFCA42), spec: 0.65, rim: 0.1);
+      _sphere3D(canvas, jw, 3.6 * hs, _c(def.projectileColor),
+          spec: 0.78, rim: 0.25, outline: false);
       break;
 
     case Accessory.cap:
       hairCap();
       final Path dome = Path()
-        ..moveTo(h.dx - 18, h.dy - 7)
-        ..arcToPoint(Offset(h.dx + 17, h.dy - 8),
-            radius: const Radius.circular(19), clockwise: true)
+        ..moveTo(h.dx - 18.5 * hs, h.dy - 7 * hs)
+        ..arcToPoint(Offset(h.dx + 17.5 * hs, h.dy - 8 * hs),
+            radius: Radius.circular(19.5 * hs), clockwise: true)
         ..close();
-      canvas.drawPath(dome, Paint()..color = accent);
       canvas.drawPath(
-          dome,
-          Paint()
-            ..color = _outline
-            ..style = PaintingStyle.stroke
-            ..strokeWidth = 2.4
-            ..strokeJoin = StrokeJoin.round);
-      canvas.drawOval(
-        Rect.fromCenter(
-            center: h + const Offset(20, -6), width: 26, height: 8),
-        Paint()..color = _darken(accent, 0.16),
-      );
-      canvas.drawOval(
-        Rect.fromCenter(
-            center: h + const Offset(20, -6), width: 26, height: 8),
+        dome,
         Paint()
-          ..color = _outline
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 2,
+          ..shader = RadialGradient(
+            center: const Alignment(0.32, -0.55),
+            radius: 1.1,
+            colors: <Color>[
+              _lighten(accent, 0.42),
+              accent,
+              _darken(accent, 0.42),
+            ],
+          ).createShader(dome.getBounds()),
       );
-      canvas.drawCircle(h + const Offset(0, -24), 3.4,
-          Paint()..color = _darken(accent, 0.25));
       canvas.drawArc(
-        Rect.fromCenter(center: h + const Offset(0, -8), width: 30, height: 30),
+        Rect.fromCenter(center: h + Offset(0, -8 * hs), width: 30 * hs, height: 30 * hs),
         math.pi * 1.15,
         math.pi * 0.7,
         false,
         Paint()
-          ..color = _darken(accent, 0.22)
+          ..color = _darken(accent, 0.36).withValues(alpha: 0.55)
           ..style = PaintingStyle.stroke
-          ..strokeWidth = 2.2,
+          ..strokeWidth = 1.8 * hs,
+      );
+      // Top glossy button sphere.
+      _sphere3D(canvas, h + Offset(0, -24.5 * hs), 3.6 * hs, _darken(accent, 0.1),
+          spec: 0.55, rim: 0.12);
+      // Extruded curved 3D visor (dark underside + bright top lip).
+      final Rect visorBot =
+          Rect.fromCenter(center: h + Offset(20 * hs, -4.5 * hs), width: 27 * hs, height: 8.5 * hs);
+      canvas.drawOval(visorBot, Paint()..color = _darken(accent, 0.55));
+      final Rect visorTop =
+          Rect.fromCenter(center: h + Offset(20 * hs, -6.5 * hs), width: 27 * hs, height: 8.5 * hs);
+      canvas.drawOval(
+        visorTop,
+        Paint()
+          ..shader = LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: <Color>[_lighten(accent, 0.25), accent, _darken(accent, 0.34)],
+          ).createShader(visorTop),
+      );
+      canvas.drawOval(
+        visorTop,
+        Paint()
+          ..color = _outlineOf(accent)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.3 * hs,
       );
       break;
 
     case Accessory.headband:
       hairCap();
-      final Path band = Path()
-        ..moveTo(h.dx - 17, h.dy - 13)
-        ..quadraticBezierTo(h.dx, h.dy - 19, h.dx + 16, h.dy - 12)
-        ..lineTo(h.dx + 15, h.dy - 4)
-        ..quadraticBezierTo(h.dx, h.dy - 10, h.dx - 16, h.dy - 5)
-        ..close();
-      canvas.drawPath(band, Paint()..color = accent);
-      canvas.drawPath(
-          band,
-          Paint()
-            ..color = _outline
-            ..style = PaintingStyle.stroke
-            ..strokeWidth = 2.2
-            ..strokeJoin = StrokeJoin.round);
-      canvas.drawCircle(h + const Offset(3, -12), 3.6,
-          Paint()..color = const Color(0xFFFFFFFF).withValues(alpha: 0.9));
-      // Fluttering tails at the back.
+      // Fluttering shaded ribbon tails behind.
       for (int i = 0; i < 2; i++) {
         final double fl = math.sin(frame * 0.26 + i * 1.6) * 5;
         final Path tail = Path()
-          ..moveTo(h.dx - 16, h.dy - 9 + i * 5)
-          ..quadraticBezierTo(h.dx - 30, h.dy - 4 + i * 7 + fl,
-              h.dx - 38, h.dy + 8 + i * 9 + fl)
-          ..lineTo(h.dx - 29, h.dy + 10 + i * 8 + fl)
-          ..quadraticBezierTo(h.dx - 24, h.dy + 2 + i * 6, h.dx - 14,
-              h.dy - 3 + i * 5)
+          ..moveTo(h.dx - 16 * hs, h.dy + (-9 + i * 5) * hs)
+          ..quadraticBezierTo(h.dx - 30 * hs, h.dy + (-4 + i * 7 + fl) * hs,
+              h.dx - 39 * hs, h.dy + (8 + i * 9 + fl) * hs)
+          ..lineTo(h.dx - 29 * hs, h.dy + (10 + i * 8 + fl) * hs)
+          ..quadraticBezierTo(h.dx - 24 * hs, h.dy + (2 + i * 6) * hs,
+              h.dx - 14 * hs, h.dy + (-3 + i * 5) * hs)
           ..close();
+        final Color tc = i == 0 ? accent : _darken(accent, 0.2);
         canvas.drawPath(
-            tail, Paint()..color = i == 0 ? accent : _darken(accent, 0.18));
+          tail,
+          Paint()
+            ..shader = LinearGradient(
+              colors: <Color>[_lighten(tc, 0.24), _darken(tc, 0.34)],
+            ).createShader(tail.getBounds()),
+        );
       }
+      // Wrapped 3D band.
+      final Path band = Path()
+        ..moveTo(h.dx - 17.5 * hs, h.dy - 13 * hs)
+        ..quadraticBezierTo(h.dx, h.dy - 19 * hs, h.dx + 16.5 * hs, h.dy - 12 * hs)
+        ..lineTo(h.dx + 15.5 * hs, h.dy - 4 * hs)
+        ..quadraticBezierTo(h.dx, h.dy - 10 * hs, h.dx - 16.5 * hs, h.dy - 5 * hs)
+        ..close();
+      canvas.drawPath(
+        band,
+        Paint()
+          ..shader = LinearGradient(
+            begin: Alignment.centerLeft,
+            end: Alignment.centerRight,
+            colors: <Color>[_darken(accent, 0.36), accent, _lighten(accent, 0.34), _darken(accent, 0.16)],
+          ).createShader(band.getBounds()),
+      );
+      canvas.drawPath(
+        band,
+        Paint()
+          ..color = _outlineOf(accent)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.35 * hs,
+      );
+      _sphere3D(canvas, h + Offset(3 * hs, -12 * hs), 3.6 * hs,
+          const Color(0xFFFFFFFF), spec: 0.7, rim: 0.1, outline: false);
       break;
 
     case Accessory.headset:
       hairCap();
+      // Glossy tubular arc.
       canvas.drawArc(
-        Rect.fromCircle(center: h + const Offset(0, -1), radius: r + 2.5),
+        Rect.fromCircle(center: h + Offset(0, -1 * hs), radius: r + 2.6 * hs),
         math.pi * 0.95,
         math.pi * 1.05,
         false,
         Paint()
-          ..color = const Color(0xFF2E2A26)
+          ..color = const Color(0xFF28242C)
           ..style = PaintingStyle.stroke
-          ..strokeWidth = 5,
+          ..strokeWidth = 5.8 * hs,
       );
-      // Ear cup.
-      canvas.drawRRect(
-        RRect.fromRectAndRadius(
-            Rect.fromCenter(
-                center: h + const Offset(-7, 1), width: 13, height: 17),
-            const Radius.circular(5)),
-        Paint()..color = accent,
-      );
-      canvas.drawRRect(
-        RRect.fromRectAndRadius(
-            Rect.fromCenter(
-                center: h + const Offset(-7, 1), width: 13, height: 17),
-            const Radius.circular(5)),
+      canvas.drawArc(
+        Rect.fromCircle(center: h + Offset(0, -2 * hs), radius: r + 3.2 * hs),
+        math.pi * 1.05,
+        math.pi * 0.85,
+        false,
         Paint()
-          ..color = _outline
+          ..color = const Color(0xFFFFFFFF).withValues(alpha: 0.38)
           ..style = PaintingStyle.stroke
-          ..strokeWidth = 2,
+          ..strokeWidth = 1.8 * hs,
       );
-      canvas.drawCircle(h + const Offset(-7, 1), 3.4,
-          Paint()..color = const Color(0xFFFFFFFF).withValues(alpha: 0.85));
-      // Mic boom to the mouth.
+      // Padded 3D oval ear cup + metallic accent shell.
+      final Offset ec = h + Offset(-7 * hs, 1 * hs);
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(
+            Rect.fromCenter(center: ec + Offset(-1.8 * hs, 0), width: 13.5 * hs, height: 18 * hs),
+            Radius.circular(6 * hs)),
+        Paint()..color = const Color(0xFF26222B),
+      );
+      final Rect shell = Rect.fromCenter(center: ec, width: 12.5 * hs, height: 16.5 * hs);
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(shell, Radius.circular(5.5 * hs)),
+        Paint()
+          ..shader = RadialGradient(
+            center: const Alignment(0.35, -0.45),
+            colors: <Color>[_lighten(accent, 0.5), accent, _darken(accent, 0.45)],
+          ).createShader(shell),
+      );
+      _sphere3D(canvas, ec, 3.6 * hs, const Color(0xFFFFFFFF),
+          spec: 0.75, rim: 0.1, outline: false);
+      // Mic boom + 3D foam tip sphere.
       final Path mic = Path()
-        ..moveTo(h.dx - 6, h.dy + 9)
-        ..quadraticBezierTo(h.dx + 6, h.dy + 17, h.dx + 15, h.dy + 12);
+        ..moveTo(h.dx - 6 * hs, h.dy + 9 * hs)
+        ..quadraticBezierTo(h.dx + 6 * hs, h.dy + 17 * hs, h.dx + 15 * hs, h.dy + 12 * hs);
       canvas.drawPath(
-          mic,
-          Paint()
-            ..color = const Color(0xFF2E2A26)
-            ..style = PaintingStyle.stroke
-            ..strokeWidth = 3.4
-            ..strokeCap = StrokeCap.round);
-      canvas.drawCircle(h + const Offset(16, 12), 3.6,
-          Paint()..color = const Color(0xFF2E2A26));
+        mic,
+        Paint()
+          ..color = const Color(0xFF3A343E)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 3.2 * hs
+          ..strokeCap = StrokeCap.round,
+      );
+      _sphere3D(canvas, h + Offset(16 * hs, 12 * hs), 3.7 * hs,
+          const Color(0xFF2D2832), spec: 0.35, rim: 0.22);
       break;
 
     case Accessory.bun:
       hairCap();
-      canvas.drawCircle(h + const Offset(-11, -17), 9.5,
-          Paint()..color = hair);
-      canvas.drawCircle(
-          h + const Offset(-11, -17),
-          9.5,
-          Paint()
-            ..color = _outline
-            ..style = PaintingStyle.stroke
-            ..strokeWidth = 2.2);
+      final Offset bc = h + Offset(-11 * hs, -17 * hs);
+      _sphere3D(canvas, bc, 10.0 * hs, hair, spec: 0.44, rim: 0.22, shadow: 0.45);
       canvas.drawArc(
-        Rect.fromCircle(center: h + const Offset(-11, -17), radius: 5.5),
+        Rect.fromCircle(center: bc, radius: 5.8 * hs),
         0.4,
         3.6,
         false,
         Paint()
-          ..color = _lighten(hair, 0.25)
+          ..color = _lighten(hair, 0.42).withValues(alpha: 0.65)
           ..style = PaintingStyle.stroke
-          ..strokeWidth = 2,
+          ..strokeWidth = 1.9 * hs,
       );
-      // Round glasses (dadi).
-      _glasses(canvas, h, round: true);
+      _glasses3D(canvas, h, hs, cam, round: true);
       break;
 
     case Accessory.crown:
       hairCap();
       canvas.save();
-      canvas.translate(h.dx - 1, h.dy - 19);
+      canvas.translate(h.dx - 1 * hs, h.dy - 19 * hs);
       canvas.rotate(s.lying ? 0.35 : -0.06);
+      // Dark velvet inner back rim for 3D hollow depth.
+      canvas.drawOval(
+        Rect.fromCenter(center: Offset(0, -1 * hs), width: 36 * hs, height: 11 * hs),
+        Paint()..color = const Color(0xFF4A1818),
+      );
       final Path crown = Path()
-        ..moveTo(-19, 6)
-        ..lineTo(-19, -10)
-        ..lineTo(-10, -1)
-        ..lineTo(-4, -16)
-        ..lineTo(3, -3)
-        ..lineTo(10, -17)
-        ..lineTo(16, -4)
-        ..lineTo(20, -11)
-        ..lineTo(20, 6)
+        ..moveTo(-19 * hs, 6 * hs)
+        ..lineTo(-19 * hs, -10 * hs)
+        ..lineTo(-10 * hs, -1 * hs)
+        ..lineTo(-4 * hs, -16 * hs)
+        ..lineTo(3 * hs, -3 * hs)
+        ..lineTo(10 * hs, -17 * hs)
+        ..lineTo(16 * hs, -4 * hs)
+        ..lineTo(20 * hs, -11 * hs)
+        ..lineTo(20 * hs, 6 * hs)
         ..close();
-      canvas.drawPath(crown, Paint()..color = const Color(0xFFFFC53D));
       canvas.drawPath(
-          crown,
-          Paint()
-            ..color = _outline
-            ..style = PaintingStyle.stroke
-            ..strokeWidth = 2.4
-            ..strokeJoin = StrokeJoin.round);
-      canvas.drawRect(const Rect.fromLTWH(-19, 1, 39, 5),
-          Paint()..color = const Color(0xFFE8A020));
+        crown,
+        Paint()
+          ..shader = const LinearGradient(
+            begin: Alignment.centerLeft,
+            end: Alignment.centerRight,
+            colors: <Color>[
+              Color(0xFFD18A18),
+              Color(0xFFFFD866),
+              Color(0xFFFFF1A8),
+              Color(0xFFD4921D),
+            ],
+          ).createShader(crown.getBounds()),
+      );
+      // Metallic base band bevel.
+      final Rect band = Rect.fromLTWH(-19 * hs, 1 * hs, 39 * hs, 5.5 * hs);
+      canvas.drawRect(
+        band,
+        Paint()
+          ..shader = const LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: <Color>[Color(0xFFFFE585), Color(0xFFC47A12)],
+          ).createShader(band),
+      );
+      canvas.drawPath(
+        crown,
+        Paint()
+          ..color = const Color(0xFF5C3806)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.45 * hs
+          ..strokeJoin = StrokeJoin.round,
+      );
+      // Faceted ruby/accent gem spheres.
       for (int i = 0; i < 3; i++) {
-        canvas.drawCircle(Offset(-11 + i * 11, -3 - (i == 1 ? 3 : 0)), 3.2,
-            Paint()..color = accent);
+        _sphere3D(
+          canvas,
+          Offset((-11 + i * 11) * hs, (-3 - (i == 1 ? 3 : 0)) * hs),
+          3.4 * hs,
+          accent,
+          spec: 0.78,
+          rim: 0.2,
+          outline: false,
+        );
       }
       canvas.restore();
       break;
@@ -1197,232 +2116,348 @@ void _hairAndAccessory(
     case Accessory.slipper:
       hairCap();
       if (def.accessory == Accessory.bat) {
-        // Sporty sweatband stripe in the hair.
         canvas.drawArc(
-          Rect.fromCircle(center: h, radius: r - 1),
+          Rect.fromCircle(center: h, radius: r - 1 * hs),
           math.pi * 1.08,
           math.pi * 0.84,
           false,
           Paint()
-            ..color = accent
+            ..color = _lighten(accent, 0.14)
             ..style = PaintingStyle.stroke
-            ..strokeWidth = 4.5,
+            ..strokeWidth = 4.6 * hs,
         );
       }
       break;
 
     case Accessory.laptopBag:
       hairCap();
-      _glasses(canvas, h, round: false);
+      _glasses3D(canvas, h, hs, cam, round: false);
       break;
   }
 }
 
-void _glasses(Canvas canvas, Offset h, {required bool round}) {
+void _glasses3D(
+  Canvas canvas,
+  Offset h,
+  double hs,
+  _Cam cam, {
+  required bool round,
+}) {
+  final _V3 lv = cam.rot(const _V3(8.0, -2.0, 12.6));
+  final Offset lc = h + Offset(lv.x * hs, lv.y * hs);
   final Paint framePaint = Paint()
-    ..color = const Color(0xFF3A2E22)
+    ..color = const Color(0xFF2B221B)
     ..style = PaintingStyle.stroke
-    ..strokeWidth = 2.4;
+    ..strokeWidth = 2.4 * hs;
   final Rect lens = round
-      ? Rect.fromCircle(center: h + const Offset(8, -2), radius: 8)
-      : Rect.fromCenter(center: h + const Offset(8, -2), width: 16, height: 13);
-  canvas.drawRect(lens, Paint()..color = const Color(0xFFBFE3FF).withValues(alpha: 0.28));
+      ? Rect.fromCircle(center: lc, radius: 8.2 * hs)
+      : Rect.fromCenter(center: lc, width: 16 * hs, height: 13 * hs);
+  // Subtle translucent lens gradient with diagonal glint.
+  final Paint lensFill = Paint()
+    ..shader = LinearGradient(
+      begin: Alignment.topLeft,
+      end: Alignment.bottomRight,
+      colors: <Color>[
+        const Color(0xFFFFFFFF).withValues(alpha: 0.42),
+        const Color(0xFF9AD4FF).withValues(alpha: 0.16),
+        const Color(0xFFFFFFFF).withValues(alpha: 0.28),
+      ],
+    ).createShader(lens);
   if (round) {
+    canvas.drawOval(lens, lensFill);
     canvas.drawOval(lens, framePaint);
   } else {
-    canvas.drawRRect(
-        RRect.fromRectAndRadius(lens, const Radius.circular(3)), framePaint);
+    final RRect rr = RRect.fromRectAndRadius(lens, Radius.circular(3.2 * hs));
+    canvas.drawRRect(rr, lensFill);
+    canvas.drawRRect(rr, framePaint);
   }
-  // Temple arm to the ear + bridge hint.
-  canvas.drawLine(h + const Offset(0, -5), h + const Offset(-13, -6), framePaint);
-  canvas.drawLine(
-      h + const Offset(15, -6), h + const Offset(17, -5), framePaint);
+  canvas.drawLine(h + Offset(0, -5 * hs), h + Offset(-12 * hs, -6 * hs), framePaint);
+  canvas.drawLine(h + Offset(15 * hs, -6 * hs), h + Offset(17.5 * hs, -5 * hs), framePaint);
 }
 
 // ---------------------------------------------------------------------------
-// Effects around the fighter
+// 3D Energy effects around the fighter
 // ---------------------------------------------------------------------------
 
-void _drawAura(Canvas canvas, FighterDef def, _Skeleton s, int frame) {
+void _drawAura(Canvas canvas, FighterDef def, _Skeleton s, _Cam cam, int frame) {
   final Color energy = _c(def.projectileColor);
   final double strength = s.aura;
-  // Soft glow.
+  final _P2 ph = cam.project(_V3(s.hip.dx, -78, 0));
+  final double es = ph.s;
+  // Soft volumetric glow shell.
+  final Rect glowRect = Rect.fromCenter(center: ph.pos, width: 160 * es, height: 205 * es);
   canvas.drawOval(
-    Rect.fromCenter(
-        center: Offset(s.hip.dx, -78), width: 150, height: 196),
+    glowRect,
     Paint()
       ..shader = RadialGradient(
         colors: <Color>[
-          energy.withValues(alpha: 0.34 * strength),
+          _lighten(energy, 0.4).withValues(alpha: 0.34 * strength),
+          energy.withValues(alpha: 0.16 * strength),
           energy.withValues(alpha: 0.0),
         ],
-      ).createShader(Rect.fromCenter(
-          center: Offset(s.hip.dx, -78), width: 150, height: 196)),
+        stops: const <double>[0.0, 0.55, 1.0],
+      ).createShader(glowRect),
   );
-  // Flame tongues.
+  // Flame ribbons.
   for (int i = 0; i < 9; i++) {
     final double t = i / 8;
     final double baseX = s.hip.dx - 40 + t * 80;
-    final double flicker =
-        0.72 + 0.28 * math.sin(frame * 0.55 + i * 2.39);
-    final double height =
-        (62 + 74 * math.sin(t * math.pi)) * strength * flicker;
+    final double flicker = 0.72 + 0.28 * math.sin(frame * 0.55 + i * 2.39);
+    final double height = (62 + 74 * math.sin(t * math.pi)) * strength * flicker;
     final double sway = math.sin(frame * 0.3 + i * 1.7) * 7;
     final Path flame = Path()
       ..moveTo(baseX - 13, 2)
-      ..quadraticBezierTo(
-          baseX - 15, -height * 0.55, baseX + sway, -height)
+      ..quadraticBezierTo(baseX - 15, -height * 0.55, baseX + sway, -height)
       ..quadraticBezierTo(baseX + 15, -height * 0.55, baseX + 13, 2)
       ..close();
     canvas.drawPath(
-        flame,
-        Paint()
-          ..color = Color.lerp(energy, const Color(0xFFFFFFFF),
-                  0.25 * math.sin(t * math.pi))!
-              .withValues(alpha: 0.42 * strength));
+      flame,
+      Paint()
+        ..shader = LinearGradient(
+          begin: Alignment.bottomCenter,
+          end: Alignment.topCenter,
+          colors: <Color>[
+            _lighten(energy, 0.6).withValues(alpha: 0.58 * strength),
+            energy.withValues(alpha: 0.34 * strength),
+            energy.withValues(alpha: 0.0),
+          ],
+        ).createShader(flame.getBounds()),
+    );
   }
-  // Rising embers.
+  // Rising glowing ember spheres.
   for (int i = 0; i < 10; i++) {
     final double phase = (frame * 0.022 + i * 0.137) % 1.0;
-    final double x = s.hip.dx - 42 + ((i * 37) % 84) +
-        math.sin(frame * 0.2 + i * 2.1) * 5;
+    final double x =
+        s.hip.dx - 42 + ((i * 37) % 84) + math.sin(frame * 0.2 + i * 2.1) * 5;
     final double y = -phase * 165;
     canvas.drawCircle(
       Offset(x, y),
-      2.6 * (1 - phase) + 0.8,
+      (3.0 * (1 - phase) + 0.9) * es,
       Paint()
-        ..color = _lighten(energy, 0.35)
-            .withValues(alpha: 0.8 * strength * (1 - phase)),
+        ..color = _lighten(energy, 0.5)
+            .withValues(alpha: 0.85 * strength * (1 - phase)),
     );
   }
-  // Ground ring.
+  // Perspective ground energy ring.
   canvas.drawOval(
-    Rect.fromCenter(center: Offset(s.hip.dx, 3), width: 118, height: 22),
+    Rect.fromCenter(center: Offset(s.hip.dx, 3), width: 124 * es, height: 24 * es),
     Paint()
-      ..color = energy.withValues(alpha: 0.55 * strength)
+      ..color = _lighten(energy, 0.3).withValues(alpha: 0.62 * strength)
       ..style = PaintingStyle.stroke
-      ..strokeWidth = 3.5,
+      ..strokeWidth = 3.5 * es,
   );
 }
 
-void _drawShield(Canvas canvas, FighterDef def, _Skeleton s, int frame) {
+void _drawShield3D(
+  Canvas canvas,
+  FighterDef def,
+  _Skeleton s,
+  _Cam cam,
+  int frame,
+) {
   final Color accent = _c(def.accentColor);
-  final Offset center = s.chest + const Offset(16, 8);
-  final double pulse = 0.75 + 0.25 * math.sin(frame * 0.3);
-  final double alpha = (s.shieldHit ? 0.95 : 0.65) * pulse;
+  final _P2 pc = cam.project(_V3(s.chest.dx + 16, s.chest.dy + 8, 8));
+  final double ss = pc.s;
+  final double rad = 54 * ss;
+  final double pulse = 0.78 + 0.22 * math.sin(frame * 0.3);
+  final double alpha = (s.shieldHit ? 0.95 : 0.62) * pulse;
+
+  // Translucent 3D holographic hemisphere fill.
   canvas.drawArc(
-    Rect.fromCircle(center: center, radius: 54),
-    -1.25,
-    2.5,
+    Rect.fromCircle(center: pc.pos, radius: rad),
+    -1.28,
+    2.56,
+    true,
+    Paint()
+      ..shader = RadialGradient(
+        center: const Alignment(0.35, -0.35),
+        colors: <Color>[
+          const Color(0xFFFFFFFF).withValues(alpha: alpha * 0.34),
+          accent.withValues(alpha: alpha * 0.26),
+          accent.withValues(alpha: 0.02),
+        ],
+      ).createShader(Rect.fromCircle(center: pc.pos, radius: rad)),
+  );
+  // Crisp outer glowing edge + curved meridian line.
+  canvas.drawArc(
+    Rect.fromCircle(center: pc.pos, radius: rad),
+    -1.28,
+    2.56,
     false,
     Paint()
       ..color = accent.withValues(alpha: alpha)
       ..style = PaintingStyle.stroke
-      ..strokeWidth = s.shieldHit ? 8 : 6
+      ..strokeWidth = (s.shieldHit ? 7.5 : 5.5) * ss
       ..strokeCap = StrokeCap.round,
   );
   canvas.drawArc(
-    Rect.fromCircle(center: center, radius: 44),
-    -1.15,
-    2.3,
+    Rect.fromCenter(center: pc.pos + Offset(rad * 0.25, 0), width: rad * 0.95, height: rad * 1.85),
+    -1.22,
+    2.44,
     false,
     Paint()
-      ..color = const Color(0xFFFFFFFF).withValues(alpha: alpha * 0.55)
+      ..color = const Color(0xFFFFFFFF).withValues(alpha: alpha * 0.45)
       ..style = PaintingStyle.stroke
-      ..strokeWidth = 3
-      ..strokeCap = StrokeCap.round,
+      ..strokeWidth = 2.0 * ss,
   );
   if (s.shieldHit) {
-    // Impact ripple + sparks at the guard point.
     final double ripple = (frame % 12) / 12;
     canvas.drawCircle(
-      center + const Offset(52, 0),
-      8 + ripple * 26,
+      pc.pos + Offset(52 * ss, 0),
+      (8 + ripple * 28) * ss,
       Paint()
-        ..color = accent.withValues(alpha: 0.6 * (1 - ripple))
+        ..color = _lighten(accent, 0.35).withValues(alpha: 0.65 * (1 - ripple))
         ..style = PaintingStyle.stroke
-        ..strokeWidth = 3,
+        ..strokeWidth = 3 * ss,
     );
   }
 }
 
-void _drawOrb(Canvas canvas, FighterDef def, _Skeleton s, int frame) {
+void _drawOrbBack(Canvas canvas, FighterDef def, _Skeleton s, _Cam cam, int frame) {
   final Color energy = _c(def.projectileColor);
-  final Offset center = (s.nearHand + s.farHand) / 2 + const Offset(8, -2);
-  final double r = 10 + 17 * s.orb + math.sin(frame * 0.5) * 1.8;
+  final _P2 c = cam.project(_V3(
+    (s.nearHand.dx + s.farHand.dx) * 0.5 + 8,
+    (s.nearHand.dy + s.farHand.dy) * 0.5 - 2,
+    (s.nearHandZ + s.farHandZ) * 0.5,
+  ));
+  final double r = (10 + 17 * s.orb) * c.s;
+  // Soft outer glow halo + back half of orbital ring.
   canvas.drawCircle(
-    center,
-    r * 2.1,
+    c.pos,
+    r * 2.2,
     Paint()
       ..shader = RadialGradient(
         colors: <Color>[
-          energy.withValues(alpha: 0.55),
+          energy.withValues(alpha: 0.45),
           energy.withValues(alpha: 0.0),
         ],
-      ).createShader(Rect.fromCircle(center: center, radius: r * 2.1)),
+      ).createShader(Rect.fromCircle(center: c.pos, radius: r * 2.2)),
   );
-  canvas.drawCircle(center, r, Paint()..color = energy);
-  canvas.drawCircle(center, r * 0.62,
-      Paint()..color = _lighten(energy, 0.45));
-  canvas.drawCircle(center, r * 0.34,
-      Paint()..color = const Color(0xFFFFFFFF));
-  // Orbiting sparkles.
+  canvas.save();
+  canvas.translate(c.pos.dx, c.pos.dy);
+  canvas.rotate(-0.42);
+  canvas.drawArc(
+    Rect.fromCenter(center: Offset.zero, width: r * 2.9, height: r * 0.92),
+    math.pi,
+    math.pi,
+    false,
+    Paint()
+      ..color = _lighten(energy, 0.45).withValues(alpha: 0.55)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2.6 * c.s,
+  );
+  canvas.restore();
+}
+
+void _drawOrbFront(Canvas canvas, FighterDef def, _Skeleton s, _Cam cam, int frame) {
+  final Color energy = _c(def.projectileColor);
+  final _P2 c = cam.project(_V3(
+    (s.nearHand.dx + s.farHand.dx) * 0.5 + 8,
+    (s.nearHand.dy + s.farHand.dy) * 0.5 - 2,
+    (s.nearHandZ + s.farHandZ) * 0.5,
+  ));
+  final double r = (10 + 17 * s.orb + math.sin(frame * 0.5) * 1.8) * c.s;
+  _sphere3D(canvas, c.pos, r, energy, spec: 0.72, rim: 0.42, shadow: 0.25, outline: false);
+  canvas.drawCircle(c.pos, r * 0.42, Paint()..color = const Color(0xFFFFFFFF));
+
+  // Front half of tilted 3D orbital ring.
+  canvas.save();
+  canvas.translate(c.pos.dx, c.pos.dy);
+  canvas.rotate(-0.42);
+  canvas.drawArc(
+    Rect.fromCenter(center: Offset.zero, width: r * 2.9, height: r * 0.92),
+    0,
+    math.pi,
+    false,
+    Paint()
+      ..color = _lighten(energy, 0.75).withValues(alpha: 0.9)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 3.0 * c.s
+      ..strokeCap = StrokeCap.round,
+  );
+  canvas.restore();
+
+  // Orbiting 3D sparkle spheres.
   for (int i = 0; i < 6; i++) {
     final double a = frame * 0.16 + i * math.pi / 3;
-    final Offset p = center + Offset(math.cos(a) * r * 1.45,
-        math.sin(a) * r * 1.45);
-    canvas.drawCircle(p, 2.4,
-        Paint()..color = _lighten(energy, 0.3).withValues(alpha: 0.9));
+    final Offset p =
+        c.pos + Offset(math.cos(a) * r * 1.48, math.sin(a) * r * 0.62);
+    final double ps = 0.7 + 0.45 * math.sin(a);
+    _sphere3D(canvas, p, 2.5 * c.s * ps, _lighten(energy, 0.6),
+        spec: 0.8, rim: 0.0, outline: false);
   }
 }
 
-void _drawSpeedLines(Canvas canvas, _Skeleton s, int frame) {
-  final Paint p = Paint()
-    ..color = const Color(0xFFFFFFFF).withValues(alpha: 0.55)
-    ..strokeWidth = 3
-    ..strokeCap = StrokeCap.round;
-  final Offset origin = s.nearFoot.dy < -40 ? s.nearFoot : s.nearHand;
+void _drawSpeedLines(Canvas canvas, _Skeleton s, _Cam cam, int frame) {
+  final Offset origin2D = s.nearFoot.dy < -40 ? s.nearFoot : s.nearHand;
+  final _P2 o = cam.project(_V3(origin2D.dx, origin2D.dy, 12));
   for (int i = 0; i < 4; i++) {
-    final double y = origin.dy - 16 + i * 11;
-    final double len = 26 + ((frame * 7 + i * 13) % 22);
+    final double y = o.pos.dy + (-16 + i * 11) * o.s;
+    final double len = (28 + ((frame * 7 + i * 13) % 24)) * o.s;
+    final Offset start = Offset(o.pos.dx - 18 * o.s - len, y);
+    final Offset end = Offset(o.pos.dx - 18 * o.s, y);
     canvas.drawLine(
-        Offset(origin.dx - 18 - len, y), Offset(origin.dx - 18, y), p);
+      start,
+      end,
+      Paint()
+        ..shader = LinearGradient(
+          colors: <Color>[
+            const Color(0xFFFFFFFF).withValues(alpha: 0.0),
+            const Color(0xFFFFFFFF).withValues(alpha: 0.65),
+          ],
+        ).createShader(Rect.fromPoints(start, end))
+        ..strokeWidth = 3.2 * o.s
+        ..strokeCap = StrokeCap.round,
+    );
   }
 }
 
-void _drawSweat(Canvas canvas, _Skeleton s, int frame) {
+void _drawSweat(Canvas canvas, _V3 head3, _Cam cam, int frame) {
+  final _P2 ph = cam.project(head3);
+  final double hs = ph.s;
   for (int i = 0; i < 3; i++) {
     final double phase = (frame * 0.03 + i * 0.37) % 1.0;
     final double dir = i.isEven ? 1 : -1;
-    final Offset p = s.head +
-        Offset(dir * (14 + phase * 22), -12 - phase * 14 + phase * phase * 26);
+    final Offset p = ph.pos +
+        Offset(dir * (14 + phase * 22) * hs,
+            (-12 - phase * 14 + phase * phase * 26) * hs);
+    final double alpha = 0.9 * (1 - phase);
     final Path drop = Path()
-      ..moveTo(p.dx, p.dy - 5)
-      ..quadraticBezierTo(p.dx + 3.6, p.dy + 1, p.dx, p.dy + 4.4)
-      ..quadraticBezierTo(p.dx - 3.6, p.dy + 1, p.dx, p.dy - 5)
+      ..moveTo(p.dx, p.dy - 5 * hs)
+      ..quadraticBezierTo(p.dx + 3.8 * hs, p.dy + 1 * hs, p.dx, p.dy + 4.6 * hs)
+      ..quadraticBezierTo(p.dx - 3.8 * hs, p.dy + 1 * hs, p.dx, p.dy - 5 * hs)
       ..close();
     canvas.drawPath(
-        drop,
-        Paint()
-          ..color = const Color(0xFF9ADCF5)
-              .withValues(alpha: 0.85 * (1 - phase)));
+      drop,
+      Paint()
+        ..shader = RadialGradient(
+          center: const Alignment(0.3, -0.3),
+          colors: <Color>[
+            const Color(0xFFFFFFFF).withValues(alpha: alpha),
+            const Color(0xFF66C7F4).withValues(alpha: alpha),
+          ],
+        ).createShader(drop.getBounds()),
+    );
   }
 }
 
-void _drawDizzyStars(Canvas canvas, _Skeleton s, int frame, bool ko) {
+void _drawDizzyStars(Canvas canvas, _V3 head3, _Cam cam, int frame, bool ko) {
+  final _P2 ph = cam.project(head3);
+  final double hs = ph.s;
   final int count = ko ? 3 : 2;
   for (int i = 0; i < count; i++) {
     final double a = frame * 0.09 + i * (math.pi * 2 / count);
-    final Offset p = s.head +
-        Offset(math.cos(a) * 27, -24 + math.sin(a) * 8);
-    _miniStar(canvas, p, 7.5, frame * 0.06 + i);
+    final double depthScale = 0.78 + 0.32 * math.sin(a);
+    final Offset p =
+        ph.pos + Offset(math.cos(a) * 28 * hs, (-25 + math.sin(a) * 8) * hs);
+    _miniStar3D(canvas, p, 8.0 * hs * depthScale, frame * 0.06 + i);
   }
 }
 
-void _miniStar(Canvas canvas, Offset center, double r, double rotation) {
+void _miniStar3D(Canvas canvas, Offset center, double r, double rotation) {
   final Path p = Path();
   for (int i = 0; i < 10; i++) {
-    final double rad = i.isEven ? r : r * 0.48;
+    final double rad = i.isEven ? r : r * 0.46;
     final double a = rotation - math.pi / 2 + i * math.pi / 5;
     final Offset pt = center + Offset(math.cos(a) * rad, math.sin(a) * rad);
     if (i == 0) {
@@ -1432,12 +2467,24 @@ void _miniStar(Canvas canvas, Offset center, double r, double rotation) {
     }
   }
   p.close();
-  canvas.drawPath(p, Paint()..color = const Color(0xFFFFD166));
   canvas.drawPath(
-      p,
-      Paint()
-        ..color = _outline
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 1.6
-        ..strokeJoin = StrokeJoin.round);
+    p,
+    Paint()
+      ..shader = const RadialGradient(
+        center: Alignment(0.3, -0.35),
+        colors: <Color>[
+          Color(0xFFFFF4A8),
+          Color(0xFFFFC53D),
+          Color(0xFFD98712),
+        ],
+      ).createShader(p.getBounds()),
+  );
+  canvas.drawPath(
+    p,
+    Paint()
+      ..color = const Color(0xFF5C3806)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.2
+      ..strokeJoin = StrokeJoin.round,
+  );
 }
