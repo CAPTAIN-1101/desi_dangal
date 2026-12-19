@@ -165,11 +165,20 @@ class FightController extends GetxController with GetSingleTickerProviderStateMi
     _syncHud();
     if (engine.phase == MatchPhase.matchEnd && !_endHandled) {
       _endHandled = true;
-      // Let the KO moment breathe before showing the result.
-      Future<void>.delayed(const Duration(milliseconds: 1600), () {
-        if (!_closed && !paused.value) _finishMatch();
-      });
+      _scheduleFinish();
     }
+  }
+
+  void _scheduleFinish() {
+    // Let the KO moment breathe; if paused, keep waiting until resumed.
+    Future<void>.delayed(const Duration(milliseconds: 1600), () {
+      if (_closed) return;
+      if (paused.value) {
+        _scheduleFinish();
+        return;
+      }
+      _finishMatch();
+    });
   }
 
   void _syncHud({bool snapGhost = false}) {
@@ -209,16 +218,21 @@ class FightController extends GetxController with GetSingleTickerProviderStateMi
   void _detectSuperCallout() {
     final double m1 = _meterFraction(engine.p1.meter.toDouble());
     final double m2 = _meterFraction(engine.p2.meter.toDouble());
-    if (_prevP1Meter >= 0.99 && m1 < 0.5) _showCallout(p1Def.moves.callout, 0);
-    if (_prevP2Meter >= 0.99 && m2 < 0.5) _showCallout(p2Def.moves.callout, 1);
+    if (_prevP1Meter >= 0.99 && m1 < 0.5) {
+      _showCallout(p1Def.moves.callout, 0, p1Def.id);
+    }
+    if (_prevP2Meter >= 0.99 && m2 < 0.5) {
+      _showCallout(p2Def.moves.callout, 1, p2Def.id);
+    }
     _prevP1Meter = m1;
     _prevP2Meter = m2;
   }
 
-  void _showCallout(String text, int side) {
+  void _showCallout(String text, int side, String fighterId) {
     callout.value = text;
     calloutSide.value = side;
-    Future<void>.delayed(const Duration(milliseconds: 1400), () {
+    _audio.playVoice("callout_$fighterId");
+    Future<void>.delayed(const Duration(milliseconds: 1600), () {
       if (!_closed && callout.value == text) callout.value = "";
     });
   }

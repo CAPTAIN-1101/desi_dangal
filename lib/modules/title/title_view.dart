@@ -205,16 +205,25 @@ class _StarburstPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    canvas.drawRect(Offset.zero & size, Paint()..color = AppColors.ink);
     final Offset centre = Offset(size.width / 2, size.height * 0.42);
     final double radius = math.max(size.width, size.height);
+    canvas.drawRect(
+      Offset.zero & size,
+      Paint()
+        ..shader = const RadialGradient(
+          center: Alignment(0, -0.16),
+          radius: 1.0,
+          colors: <Color>[Color(0xFF472716), AppColors.inkSoft, AppColors.ink],
+          stops: <double>[0.0, 0.55, 1.0],
+        ).createShader(Offset.zero & size),
+    );
     const int rays = 24;
     for (int i = 0; i < rays; i++) {
       final double a0 = rotation + (i / rays) * math.pi * 2;
       final double a1 = rotation + ((i + 0.5) / rays) * math.pi * 2;
       final Paint paint = Paint()
         ..color = (i.isEven ? AppColors.orange : AppColors.yellow)
-            .withValues(alpha: 0.10);
+            .withValues(alpha: 0.16);
       final Path path = Path()
         ..moveTo(centre.dx, centre.dy)
         ..lineTo(centre.dx + math.cos(a0) * radius, centre.dy + math.sin(a0) * radius)
@@ -222,12 +231,12 @@ class _StarburstPainter extends CustomPainter {
         ..close();
       canvas.drawPath(path, paint);
     }
-    // Soft dark vignette so text stays readable.
+    // Soft dark vignette so text stays readable without blacking out the screen.
     final Paint vignette = Paint()
       ..shader = RadialGradient(
         colors: <Color>[
           AppColors.ink.withValues(alpha: 0),
-          AppColors.ink.withValues(alpha: 0.75),
+          AppColors.ink.withValues(alpha: 0.52),
         ],
       ).createShader(Offset.zero & size);
     canvas.drawRect(Offset.zero & size, vignette);

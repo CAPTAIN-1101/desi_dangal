@@ -71,10 +71,10 @@ abstract final class AppTheme {
       useMaterial3: true,
       brightness: Brightness.dark,
       colorScheme: scheme,
-      scaffoldBackgroundColor: AppColors.ink,
+      scaffoldBackgroundColor: AppColors.inkSoft,
       textTheme: textTheme,
       appBarTheme: const AppBarTheme(
-        backgroundColor: AppColors.ink,
+        backgroundColor: AppColors.inkSoft,
         foregroundColor: AppColors.cream,
         elevation: 0,
         centerTitle: false,

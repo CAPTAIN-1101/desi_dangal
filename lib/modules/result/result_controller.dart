@@ -23,7 +23,12 @@ class ResultController extends GetxController {
     _ticker = Timer.periodic(const Duration(milliseconds: 33), (_) {
       frame.value = (frame.value + 2) % 100000;
     });
-    if (result?.newlyUnlocked ?? false) {
+    final ResultConfig? r = result;
+    if (r != null && !r.isDraw) {
+      _audio.unlock();
+      _audio.playVoice(r.isChampion ? "champion" : "win_${r.winnerId}");
+    }
+    if (r?.newlyUnlocked ?? false) {
       _audio.playSfx("cheer");
     }
   }

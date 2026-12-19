@@ -82,7 +82,9 @@ class SelectController extends GetxController {
       _lockedHint();
       return;
     }
+    _audio.unlock();
     _audio.playSfx("uiClick");
+    _audio.playVoice("callout_${def.id}");
     p1Id.value = def.id;
     if (mode == GameMode.arcade) {
       p2Id.value = ladder[initial.arcadeStage.clamp(0, kArcadeStages - 1)];
@@ -94,7 +96,9 @@ class SelectController extends GetxController {
       _lockedHint();
       return;
     }
+    _audio.unlock();
     _audio.playSfx("uiClick");
+    _audio.playVoice("callout_${def.id}");
     p2Id.value = def.id;
   }
 

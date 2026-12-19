@@ -378,7 +378,7 @@ class SelectView extends GetView<SelectController> {
               crossAxisCount: columns,
               mainAxisSpacing: 10,
               crossAxisSpacing: 10,
-              childAspectRatio: 0.86,
+              childAspectRatio: columns <= 3 ? 0.78 : 0.86,
             ),
             itemBuilder: (BuildContext context, int index) {
               final FighterDef def = kFighters[index];
@@ -422,24 +422,28 @@ class SelectView extends GetView<SelectController> {
                               if (locked)
                                 Container(
                                   color: AppColors.ink.withValues(alpha: 0.72),
-                                  child: const Column(
-                                    mainAxisAlignment: MainAxisAlignment.center,
-                                    children: <Widget>[
-                                      Icon(Icons.lock, size: 30, color: AppColors.yellow),
-                                      SizedBox(height: 4),
-                                      Padding(
-                                        padding: EdgeInsets.symmetric(horizontal: 4),
-                                        child: Text(
-                                          "Win 3 straight to unlock",
-                                          textAlign: TextAlign.center,
-                                          style: TextStyle(
-                                            fontSize: 11,
-                                            fontWeight: FontWeight.w800,
-                                            color: AppColors.cream,
+                                  alignment: Alignment.center,
+                                  child: const SingleChildScrollView(
+                                    child: Column(
+                                      mainAxisSize: MainAxisSize.min,
+                                      mainAxisAlignment: MainAxisAlignment.center,
+                                      children: <Widget>[
+                                        Icon(Icons.lock, size: 26, color: AppColors.yellow),
+                                        SizedBox(height: 2),
+                                        Padding(
+                                          padding: EdgeInsets.symmetric(horizontal: 4),
+                                          child: Text(
+                                            "Win 3 straight",
+                                            textAlign: TextAlign.center,
+                                            style: TextStyle(
+                                              fontSize: 10,
+                                              fontWeight: FontWeight.w800,
+                                              color: AppColors.cream,
+                                            ),
                                           ),
                                         ),
-                                      ),
-                                    ],
+                                      ],
+                                    ),
                                   ),
                                 ),
                             ],
@@ -545,7 +549,7 @@ class SelectView extends GetView<SelectController> {
     return Obx(() {
       final String selected = controller.stageId.value;
       return SizedBox(
-        height: 150,
+        height: 170,
         child: ListView(
           scrollDirection: Axis.horizontal,
           children: <Widget>[
@@ -609,7 +613,12 @@ class SelectView extends GetView<SelectController> {
                   child: ClipRRect(borderRadius: BorderRadius.circular(10), child: child),
                 ),
                 const SizedBox(height: 6),
-                Text(name, style: const TextStyle(fontWeight: FontWeight.w900)),
+                Text(
+                  name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontWeight: FontWeight.w900),
+                ),
                 Text(
                   subtitle,
                   maxLines: 1,

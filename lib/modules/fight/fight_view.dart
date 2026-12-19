@@ -15,7 +15,7 @@ class FightView extends GetView<FightController> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: Colors.black,
+      backgroundColor: AppColors.inkSoft,
       body: Focus(
         focusNode: controller.focusNode,
         autofocus: true,

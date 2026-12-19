@@ -43,6 +43,7 @@ class GamePainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
+    if (size.isEmpty) return;
     // Fit 960x540 logical arena into the available size (letterboxed).
     final double scale =
         math.min(size.width / 960, size.height / 540);
@@ -136,6 +137,7 @@ class FighterPreviewPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
+    if (size.isEmpty) return;
     // Backdrop disc in the fighter's accent colour.
     final Offset center = Offset(size.width / 2, size.height * 0.52);
     final double discR = math.min(size.width, size.height) * 0.46;
@@ -190,6 +192,7 @@ class StagePreviewPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
+    if (size.isEmpty) return;
     canvas.save();
     canvas.clipRect(Offset.zero & size);
     // Uniform cover-fit of the 960x540 stage into the thumbnail.

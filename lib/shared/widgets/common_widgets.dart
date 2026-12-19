@@ -153,7 +153,14 @@ class InfoBadge extends StatelessWidget {
         children: <Widget>[
           Icon(icon, size: 17, color: color),
           const SizedBox(width: 6),
-          Text(label, style: TextStyle(color: color, fontWeight: FontWeight.w900)),
+          Flexible(
+            child: Text(
+              label,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(color: color, fontWeight: FontWeight.w900),
+            ),
+          ),
         ],
       ),
     );

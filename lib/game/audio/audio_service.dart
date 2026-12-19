@@ -53,6 +53,7 @@ class AudioService extends GetxService {
   final RxBool muted = false.obs;
 
   final AudioPlayer _music = AudioPlayer();
+  final AudioPlayer _voice = AudioPlayer();
   final List<AudioPlayer> _sfxPool = <AudioPlayer>[];
   static const int _poolSize = 6;
   int _poolIndex = 0;
@@ -86,6 +87,9 @@ class AudioService extends GetxService {
     try {
       await _music.setReleaseMode(ReleaseMode.loop);
       await _music.setVolume(_effectiveMusicVolume);
+    } catch (_) {}
+    try {
+      await _voice.setReleaseMode(ReleaseMode.stop);
     } catch (_) {}
     for (int i = 0; i < _poolSize; i++) {
       final AudioPlayer player = AudioPlayer();
@@ -148,6 +152,23 @@ class AudioService extends GetxService {
     unawaited(_playOn(player, asset, sfxVolume.value));
   }
 
+  /// Play a Hindi spoken voice clip (`assets/audio/voice_<key>.mp3`).
+  /// Uses a dedicated player so dialogue is never cut off by punch/kick SFX.
+  void playVoice(String key) {
+    if (_disposed || muted.value || sfxVolume.value <= 0) return;
+    unawaited(_speak('audio/voice_$key.mp3', sfxVolume.value));
+  }
+
+  Future<void> _speak(String asset, double volume) async {
+    try {
+      await _voice.stop();
+      await _voice.setVolume(volume.clamp(0.0, 1.0).toDouble());
+      await _voice.play(AssetSource(asset));
+    } catch (_) {
+      // Never let voice playback break gameplay.
+    }
+  }
+
   Future<void> _playOn(AudioPlayer player, String asset, double volume) async {
     try {
       await player.setVolume(volume.clamp(0.0, 1.0).toDouble());
@@ -196,14 +217,17 @@ class AudioService extends GetxService {
         break;
       case GameEventType.ko:
         playSfx('ko');
+        playVoice('ko');
         // Crowd erupts just after the bell starts.
         Timer(const Duration(milliseconds: 450), () => playSfx('cheer'));
         break;
       case GameEventType.roundStart:
         playSfx('roundSting');
+        playVoice('round_start');
         break;
       case GameEventType.fight:
         playSfx('uiSelect');
+        playVoice('fight');
         break;
       case GameEventType.cheer:
         playSfx('cheer');
@@ -246,6 +270,11 @@ class AudioService extends GetxService {
     try {
       await _music.setVolume(_effectiveMusicVolume);
     } catch (_) {}
+    if (value) {
+      try {
+        await _voice.stop();
+      } catch (_) {}
+    }
     if (!value && _musicWanted && !_musicPlaying) {
       await startMusic();
     } else if (value && _musicPlaying) {
@@ -276,6 +305,9 @@ class AudioService extends GetxService {
   Future<void> _disposePlayers() async {
     try {
       await _music.dispose();
+    } catch (_) {}
+    try {
+      await _voice.dispose();
     } catch (_) {}
     for (final AudioPlayer player in _sfxPool) {
       try {
