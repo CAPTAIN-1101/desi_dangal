@@ -23,31 +23,26 @@ class FightView extends GetView<FightController> {
         onFocusChange: (bool hasFocus) {
           if (!hasFocus) controller.clearHeldKeys();
         },
-        child: SafeArea(
-          child: Column(
-            children: <Widget>[
-              _rotateHint(context),
-              Expanded(
-                child: Center(
-                  child: AspectRatio(
-                    aspectRatio: 16 / 9,
-                    child: Stack(
-                      fit: StackFit.expand,
-                      children: <Widget>[
-                        _canvas(),
-                        _hud(context),
-                        _comboPopups(),
-                        _calloutBanner(),
-                        _touchControls(),
-                        _pauseOverlay(context),
-                      ],
-                    ),
-                  ),
-                ),
+        // The arena fills the whole screen (under notches too); HUD and
+        // controls stay inside the safe area.
+        child: Stack(
+          fit: StackFit.expand,
+          children: <Widget>[
+            _canvas(),
+            SafeArea(
+              child: Stack(
+                fit: StackFit.expand,
+                children: <Widget>[
+                  _hud(context),
+                  _comboPopups(),
+                  _calloutBanner(),
+                  _touchControls(),
+                  _pauseButton(),
+                ],
               ),
-              _belowBar(context),
-            ],
-          ),
+            ),
+            _pauseOverlay(context),
+          ],
         ),
       ),
     );
@@ -504,6 +499,12 @@ class FightView extends GetView<FightController> {
                     textAlign: TextAlign.center,
                     style: Theme.of(context).textTheme.displayMedium,
                   ),
+                  const SizedBox(height: 4),
+                  Text(
+                    "${controller.config.mode.label} · ${controller.stageDef.name}",
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(color: AppColors.creamDim, fontWeight: FontWeight.w700),
+                  ),
                   const SizedBox(height: 18),
                   ChunkyButton(
                     label: "Resume",
@@ -605,72 +606,22 @@ class FightView extends GetView<FightController> {
 
   // -------------------------------------------------------------------- chrome
 
-  Widget _rotateHint(BuildContext context) {
-    final Size size = MediaQuery.sizeOf(context);
-    final bool portraitSmall = size.height > size.width && size.width < 640;
-    if (!portraitSmall) return const SizedBox.shrink();
-    return Obx(() {
-      if (controller.rotateHintDismissed.value) return const SizedBox.shrink();
-      return Material(
-        color: AppColors.panel,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-          child: Row(
-            children: <Widget>[
-              const Icon(Icons.screen_rotation_outlined, color: AppColors.yellow, size: 20),
-              const SizedBox(width: 10),
-              const Expanded(
-                child: Text(
-                  "Tip: rotate your phone sideways for a bigger ring. "
-                  "The game still works like this!",
-                  style: TextStyle(fontSize: 13),
-                ),
-              ),
-              IconButton(
-                tooltip: "Dismiss",
-                onPressed: () => controller.rotateHintDismissed.value = true,
-                icon: const Icon(Icons.close, size: 20),
-              ),
-            ],
+  /// Small pause button at the bottom centre, between the joystick and the
+  /// attack buttons, so the arena can use the whole screen.
+  Widget _pauseButton() {
+    return Positioned(
+      left: 0,
+      right: 0,
+      bottom: 8,
+      child: Center(
+        child: IconButton(
+          tooltip: "Pause (Esc / P)",
+          onPressed: controller.togglePause,
+          style: IconButton.styleFrom(
+            backgroundColor: AppColors.ink.withValues(alpha: 0.55),
           ),
+          icon: const Icon(Icons.pause, size: 26, color: AppColors.cream),
         ),
-      );
-    });
-  }
-
-  Widget _belowBar(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(14, 8, 14, 12),
-      child: Row(
-        children: <Widget>[
-          Expanded(
-            child: Text(
-              controller.isTraining
-                  ? "Training — pause for dummy settings & move list"
-                  : "${controller.config.mode.label} · ${controller.stageDef.name}",
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(color: AppColors.creamDim, fontWeight: FontWeight.w700),
-            ),
-          ),
-          if (controller.isTraining) ...<Widget>[
-            TextButton.icon(
-              onPressed: () => _showMoveList(context),
-              icon: const Icon(Icons.menu_book_outlined),
-              label: const Text("Moves"),
-            ),
-            TextButton.icon(
-              onPressed: controller.restart,
-              icon: const Icon(Icons.restart_alt),
-              label: const Text("Reset"),
-            ),
-          ],
-          IconButton(
-            tooltip: "Pause (Esc / P)",
-            onPressed: controller.togglePause,
-            icon: const Icon(Icons.pause_circle_outline, size: 30),
-          ),
-        ],
       ),
     );
   }

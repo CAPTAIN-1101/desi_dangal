@@ -44,11 +44,20 @@ class GamePainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     if (size.isEmpty) return;
-    // Fit 960x540 logical arena into the available size (letterboxed).
-    final double scale =
-        math.min(size.width / 960, size.height / 540);
+    // Fill the screen with the 960x540 arena. On screens wider than 16:9
+    // (phones in landscape) fit the width and trim the arena's top (sky)
+    // and a little of its bottom (floor), up to [_maxCrop] units so
+    // fighters stay in view; anything wider than that gets thin side bars.
+    // Screens taller than 16:9 show the whole arena letterboxed.
+    const double maxCrop = 140;
+    final double visibleH = (960 * size.height / size.width)
+        .clamp(540 - maxCrop, 540)
+        .toDouble();
+    final double scale = math.min(size.width / 960, size.height / visibleH);
+    final double crop = 540 - visibleH;
+    final double cropTop = crop - math.min(crop * 0.4, 40);
     final double dx = (size.width - 960 * scale) / 2;
-    final double dy = (size.height - 540 * scale) / 2;
+    final double dy = (size.height - visibleH * scale) / 2 - cropTop * scale;
 
     canvas.save();
     canvas.clipRect(Offset.zero & size);

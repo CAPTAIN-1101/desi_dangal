@@ -89,6 +89,52 @@
     <div class="tag">GALI KA CHAMPION</div>
     <div class="hint">Warming up the gali…</div>
   </div>
+  <script>
+    // Called by the game when a fight opens/closes (lib/shared/services/
+    // fight_orientation.dart). On phones: fullscreen + landscape lock where
+    // the browser allows it (Android Chrome). iOS refuses; the app then
+    // draws the fight sideways itself. Menus stay in normal orientation.
+    (function () {
+      var ua = navigator.userAgent;
+      var mobile = /Android|iPhone|iPad|iPod/i.test(ua) ||
+        (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
+      var weEnteredFullscreen = false;
+
+      function fullscreenElement() {
+        return document.fullscreenElement || document.webkitFullscreenElement;
+      }
+
+      window.ddEnterLandscape = function () {
+        if (!mobile) return;
+        var el = document.documentElement;
+        var req = el.requestFullscreen || el.webkitRequestFullscreen;
+        var ready = Promise.resolve();
+        if (!fullscreenElement() && req) {
+          try {
+            ready = Promise.resolve(req.call(el, { navigationUI: "hide" }))
+              .then(function () { weEnteredFullscreen = true; });
+          } catch (e) { /* not allowed */ }
+        }
+        ready.then(function () {
+          if (screen.orientation && screen.orientation.lock) {
+            return screen.orientation.lock("landscape");
+          }
+        }).catch(function () { /* not allowed: app-side rotation covers it */ });
+      };
+
+      window.ddExitLandscape = function () {
+        if (!mobile) return;
+        try {
+          if (screen.orientation && screen.orientation.unlock) screen.orientation.unlock();
+        } catch (e) { /* ignore */ }
+        var exit = document.exitFullscreen || document.webkitExitFullscreen;
+        if (weEnteredFullscreen && fullscreenElement() && exit) {
+          try { Promise.resolve(exit.call(document)).catch(function () {}); } catch (e) { /* ignore */ }
+        }
+        weEnteredFullscreen = false;
+      };
+    })();
+  </script>
   <script src="flutter_bootstrap.js" async></script>
 </body>
 </html>

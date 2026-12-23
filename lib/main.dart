@@ -3,7 +3,9 @@ import "package:desi_dangal/app/routes/app_pages.dart";
 import "package:desi_dangal/app/routes/app_routes.dart";
 import "package:desi_dangal/app/theme/app_theme.dart";
 import "package:desi_dangal/game/audio/audio_service.dart";
+import "package:desi_dangal/shared/services/fight_orientation.dart";
 import "package:desi_dangal/shared/services/storage_service.dart";
+import "package:desi_dangal/shared/widgets/force_landscape.dart";
 import "package:flutter/material.dart";
 import "package:get/get.dart";
 import 'package:flutter_web_plugins/url_strategy.dart';
@@ -39,6 +41,11 @@ class DesiDangalApp extends StatelessWidget {
       initialBinding: InitialBinding(),
       getPages: AppPages.pages,
       unknownRoute: AppPages.unknown,
+      builder: (BuildContext context, Widget? child) =>
+          ForceLandscape(
+            enabled: FightOrientation.active,
+            child: child ?? const SizedBox.shrink(),
+          ),
     );
   }
 }

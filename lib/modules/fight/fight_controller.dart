@@ -7,6 +7,7 @@ import "package:desi_dangal/data/stages.dart";
 import "package:desi_dangal/game/audio/audio_service.dart";
 import "package:desi_dangal/game/engine/engine.dart";
 import "package:desi_dangal/shared/models/match_config.dart";
+import "package:desi_dangal/shared/services/fight_orientation.dart";
 import "package:desi_dangal/shared/services/storage_service.dart";
 import "package:flutter/scheduler.dart";
 import "package:flutter/services.dart";
@@ -55,7 +56,6 @@ class FightController extends GetxController with GetSingleTickerProviderStateMi
   final RxString callout = "".obs;
   final RxInt calloutSide = 0.obs;
   final Rx<DummyMode> dummyMode = DummyMode.stand.obs;
-  final RxBool rotateHintDismissed = false.obs;
 
   /// Drives the game canvas repaint (also passed as the painter's repaint).
   final ValueNotifier<int> frameNotifier = ValueNotifier<int>(0);
@@ -98,6 +98,7 @@ class FightController extends GetxController with GetSingleTickerProviderStateMi
             difficulty: storage.difficultyEnum,
           );
     dummyMode.value = config.trainingDummy;
+    FightOrientation.enter();
     _createEngine();
     _audio.unlock();
     _audio.startMusic();
@@ -107,6 +108,7 @@ class FightController extends GetxController with GetSingleTickerProviderStateMi
   @override
   void onClose() {
     _closed = true;
+    FightOrientation.exit();
     _ticker?.dispose();
     focusNode.dispose();
     frameNotifier.dispose();
