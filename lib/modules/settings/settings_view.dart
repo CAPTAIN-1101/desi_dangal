@@ -1,5 +1,6 @@
 import "package:desi_dangal/app/theme/app_theme.dart";
 import "package:desi_dangal/game/engine/engine.dart";
+import "package:desi_dangal/shared/models/graphics_quality.dart";
 import "package:desi_dangal/modules/settings/settings_controller.dart";
 import "package:desi_dangal/shared/widgets/common_widgets.dart";
 import "package:flutter/material.dart";
@@ -98,6 +99,19 @@ class SettingsView extends GetView<SettingsController> {
                               ),
                               value: controller.storage.touchControls.value,
                               onChanged: controller.setTouchControls,
+                            ),
+                          ),
+                          Obx(
+                            () => SwitchListTile(
+                              contentPadding: EdgeInsets.zero,
+                              title: const Text("High-quality graphics",
+                                  style: TextStyle(fontWeight: FontWeight.w800)),
+                              subtitle: const Text(
+                                "Realistic lighting, soft shadows and glow. "
+                                "Turn off if fights stutter.",
+                              ),
+                              value: controller.storage.graphicsQuality.value == GraphicsQuality.high,
+                              onChanged: controller.setHighQualityGraphics,
                             ),
                           ),
                         ],

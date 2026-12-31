@@ -59,6 +59,7 @@ class FightView extends GetView<FightController> {
             engine: controller.engine,
             frame: frame,
             repaint: controller.frameNotifier,
+            quality: controller.storage.graphicsQuality.value,
           ),
           size: Size.infinite,
         );

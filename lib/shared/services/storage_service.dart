@@ -1,4 +1,5 @@
 import "package:desi_dangal/game/engine/engine.dart";
+import "package:desi_dangal/shared/models/graphics_quality.dart";
 import "package:get/get.dart";
 import "package:shared_preferences/shared_preferences.dart";
 
@@ -6,7 +7,8 @@ import "package:shared_preferences/shared_preferences.dart";
 ///
 /// Keys (all prefixed `dd_`):
 /// dd_wins, dd_losses, dd_win_streak, dd_boss_unlocked,
-/// dd_arcade_best_stage, dd_default_difficulty, dd_touch_controls.
+/// dd_arcade_best_stage, dd_default_difficulty, dd_touch_controls,
+/// dd_graphics_quality.
 class StorageService extends GetxService {
   static const String _kWins = "dd_wins";
   static const String _kLosses = "dd_losses";
@@ -15,6 +17,7 @@ class StorageService extends GetxService {
   static const String _kArcadeBestStage = "dd_arcade_best_stage";
   static const String _kDefaultDifficulty = "dd_default_difficulty";
   static const String _kTouchControls = "dd_touch_controls";
+  static const String _kGraphicsQuality = "dd_graphics_quality";
 
   /// Wins in a row needed to unlock the boss fighter.
   static const int bossUnlockStreak = 3;
@@ -32,6 +35,7 @@ class StorageService extends GetxService {
   /// "easy" | "normal" | "hard".
   final RxString defaultDifficulty = "normal".obs;
   final RxBool touchControls = true.obs;
+  final Rx<GraphicsQuality> graphicsQuality = GraphicsQuality.high.obs;
 
   Future<StorageService> init() async {
     _prefs = await SharedPreferences.getInstance();
@@ -42,6 +46,7 @@ class StorageService extends GetxService {
     arcadeBestStage.value = _prefs.getInt(_kArcadeBestStage) ?? 0;
     defaultDifficulty.value = _prefs.getString(_kDefaultDifficulty) ?? "normal";
     touchControls.value = _prefs.getBool(_kTouchControls) ?? true;
+    graphicsQuality.value = GraphicsQuality.parse(_prefs.getString(_kGraphicsQuality));
     return this;
   }
 
@@ -97,6 +102,11 @@ class StorageService extends GetxService {
   Future<void> setTouchControls(bool enabled) async {
     touchControls.value = enabled;
     await _prefs.setBool(_kTouchControls, enabled);
+  }
+
+  Future<void> setGraphicsQuality(GraphicsQuality quality) async {
+    graphicsQuality.value = quality;
+    await _prefs.setString(_kGraphicsQuality, quality.name);
   }
 
   /// Clears record/streak/unlock/arcade progress. Settings are kept.

@@ -1,5 +1,6 @@
 import "package:desi_dangal/game/audio/audio_service.dart";
 import "package:desi_dangal/game/engine/engine.dart";
+import "package:desi_dangal/shared/models/graphics_quality.dart";
 import "package:desi_dangal/shared/services/storage_service.dart";
 import "package:flutter/material.dart" show EdgeInsets;
 import "package:get/get.dart";
@@ -20,6 +21,11 @@ class SettingsController extends GetxController {
   void setTouchControls(bool enabled) {
     audio.playSfx("uiClick");
     storage.setTouchControls(enabled);
+  }
+
+  void setHighQualityGraphics(bool enabled) {
+    audio.playSfx("uiClick");
+    storage.setGraphicsQuality(enabled ? GraphicsQuality.high : GraphicsQuality.low);
   }
 
   Future<void> resetProgress() async {

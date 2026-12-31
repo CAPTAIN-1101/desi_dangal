@@ -6,6 +6,8 @@ import "package:desi_dangal/data/fighters.dart";
 import "package:desi_dangal/data/stages.dart";
 import "package:desi_dangal/game/audio/audio_service.dart";
 import "package:desi_dangal/game/engine/engine.dart";
+import "package:desi_dangal/modules/fight/frame_rate_monitor.dart";
+import "package:desi_dangal/shared/models/graphics_quality.dart";
 import "package:desi_dangal/shared/models/match_config.dart";
 import "package:desi_dangal/shared/services/fight_orientation.dart";
 import "package:desi_dangal/shared/services/storage_service.dart";
@@ -63,6 +65,9 @@ class FightController extends GetxController with GetSingleTickerProviderStateMi
   final FocusNode focusNode = FocusNode(debugLabel: "fight-keyboard");
 
   Ticker? _ticker;
+
+  /// Drops to Low graphics (once, remembered) if High runs too slowly here.
+  final FrameRateMonitor _frameMonitor = FrameRateMonitor();
   Duration _lastElapsed = Duration.zero;
   double _accumulator = 0;
   static const double _stepSeconds = 1 / 60;
@@ -103,6 +108,8 @@ class FightController extends GetxController with GetSingleTickerProviderStateMi
     _audio.unlock();
     _audio.startMusic();
     _ticker = createTicker(_onTick)..start();
+    // Pausing or restarting must not count as slow frames.
+    ever<bool>(paused, (_) => _frameMonitor.reset());
   }
 
   @override
@@ -141,9 +148,13 @@ class FightController extends GetxController with GetSingleTickerProviderStateMi
 
   void _onTick(Duration elapsed) {
     if (_closed) return;
-    final double dt = (elapsed - _lastElapsed).inMicroseconds / 1000000.0;
+    final Duration delta = elapsed - _lastElapsed;
+    final double dt = delta.inMicroseconds / 1000000.0;
     _lastElapsed = elapsed;
     if (paused.value) return;
+    if (storage.graphicsQuality.value == GraphicsQuality.high && _frameMonitor.addFrame(delta)) {
+      _switchToLowGraphics();
+    }
     // Clamp huge gaps (tab switch) so the game never fast-forwards wildly.
     _accumulator += min(dt, 0.25);
     int steps = 0;
@@ -371,6 +382,16 @@ class FightController extends GetxController with GetSingleTickerProviderStateMi
   }
 
   // ------------------------------------------------------------------ flow
+
+  void _switchToLowGraphics() {
+    storage.setGraphicsQuality(GraphicsQuality.low);
+    Get.snackbar(
+      "Smoother graphics",
+      "Switched to standard graphics for smoother play. You can change it in Settings.",
+      snackPosition: SnackPosition.BOTTOM,
+      duration: const Duration(seconds: 4),
+    );
+  }
 
   void togglePause() {
     if (engine.phase == MatchPhase.matchEnd) return;
