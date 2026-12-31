@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:desi_dangal/data/fighters.dart';
 import 'package:desi_dangal/game/engine/engine.dart';
 import 'package:desi_dangal/game/render/lighting/shading.dart';
+import 'package:desi_dangal/game/render/lighting/shadows.dart';
 import 'package:desi_dangal/game/render/lighting/stage_lighting.dart';
 import 'package:desi_dangal/game/render/lighting/surface_material.dart';
 import 'package:desi_dangal/game/render/lighting/vec3.dart';
@@ -216,13 +217,14 @@ void paintFighter(
 }) {
   _useLighting(f.facing >= 0 ? lighting : lighting.mirrored());
   try {
-    _paintFighter(canvas, f, frame, yaw);
+    _paintFighter(canvas, f, frame, yaw, softShadows ? lighting : null);
   } finally {
     _useLighting(StageLighting.studio);
   }
 }
 
-void _paintFighter(Canvas canvas, FighterEntity f, int frame, double yaw) {
+/// [castLighting] (unmirrored, world space) switches on soft cast shadows.
+void _paintFighter(Canvas canvas, FighterEntity f, int frame, double yaw, StageLighting? castLighting) {
   final FighterDef def = f.def;
   final _Build build = _buildOf(def);
   final double fx = f.x.toDouble();
@@ -240,18 +242,35 @@ void _paintFighter(Canvas canvas, FighterEntity f, int frame, double yaw) {
   final double shadowH = shadowW * 0.23;
   final Offset sc = Offset(fx + (down ? -facing * 6 : -8 * facing), _groundY + 6);
   final Rect shadowRect = Rect.fromCenter(center: sc, width: shadowW * 1.25, height: shadowH * 1.35);
-  canvas.drawOval(
-    shadowRect,
-    Paint()
-      ..shader = RadialGradient(
-        colors: <Color>[
-          _shadowTint.withValues(alpha: 0.62 * shadowScale),
-          _shadowTint.withValues(alpha: 0.28 * shadowScale),
-          _shadowTint.withValues(alpha: 0.0),
-        ],
-        stops: const <double>[0.0, 0.55, 1.0],
-      ).createShader(shadowRect),
-  );
+  if (castLighting != null) {
+    Offset w(Offset local) => Offset(fx + facing * local.dx, fy + local.dy);
+    paintCastShadows(
+      canvas,
+      <ShadowCapsule>[
+        ShadowCapsule(w(s.hip), w(s.nearFoot), 9),
+        ShadowCapsule(w(s.hip), w(s.farFoot), 9),
+        ShadowCapsule(w(s.chest), w(s.nearHand), 6),
+        ShadowCapsule(w(s.chest), w(s.farHand), 6),
+        ShadowCapsule(w(s.hip), w(s.chest), 22),
+        ShadowCapsule(w(s.head), w(s.head), 15),
+      ],
+      _groundY,
+      castLighting,
+    );
+  } else {
+    canvas.drawOval(
+      shadowRect,
+      Paint()
+        ..shader = RadialGradient(
+          colors: <Color>[
+            _shadowTint.withValues(alpha: 0.62 * shadowScale),
+            _shadowTint.withValues(alpha: 0.28 * shadowScale),
+            _shadowTint.withValues(alpha: 0.0),
+          ],
+          stops: const <double>[0.0, 0.55, 1.0],
+        ).createShader(shadowRect),
+    );
+  }
   if (!down && heightAbove < 18) {
     final double aoA = (1 - heightAbove / 18) * 0.58;
     for (final _V3 foot in <_V3>[
