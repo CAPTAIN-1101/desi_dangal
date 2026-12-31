@@ -7,6 +7,7 @@ import 'package:desi_dangal/data/stages.dart';
 import 'package:desi_dangal/game/engine/engine.dart';
 import 'package:desi_dangal/game/render/effects_painter.dart';
 import 'package:desi_dangal/game/render/fighter_painter.dart';
+import 'package:desi_dangal/game/render/lighting/stage_lighting.dart';
 import 'package:desi_dangal/game/render/stage_painter.dart';
 
 /// Main fight-scene painter for DESI DANGAL.
@@ -87,12 +88,13 @@ class GamePainter extends CustomPainter {
     final bool p1Behind = p1.state == FighterState.knockdown ||
         p1.state == FighterState.ko ||
         p2.state == FighterState.superMove;
+    final StageLighting lighting = lightingFor(stage);
     if (p1Behind) {
-      paintFighter(canvas, p1, frame);
-      paintFighter(canvas, p2, frame);
+      paintFighter(canvas, p1, frame, lighting: lighting);
+      paintFighter(canvas, p2, frame, lighting: lighting);
     } else {
-      paintFighter(canvas, p2, frame);
-      paintFighter(canvas, p1, frame);
+      paintFighter(canvas, p2, frame, lighting: lighting);
+      paintFighter(canvas, p1, frame, lighting: lighting);
     }
 
     for (final Projectile proj in engine.projectiles) {
@@ -183,6 +185,7 @@ class FighterPreviewPainter extends CustomPainter {
       preview,
       frame,
       yaw: math.sin(frame * 0.04) * 0.38,
+      lighting: StageLighting.studio,
     );
     canvas.restore();
   }

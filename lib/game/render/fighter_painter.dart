@@ -5,6 +5,10 @@ import 'package:flutter/material.dart';
 
 import 'package:desi_dangal/data/fighters.dart';
 import 'package:desi_dangal/game/engine/engine.dart';
+import 'package:desi_dangal/game/render/lighting/shading.dart';
+import 'package:desi_dangal/game/render/lighting/stage_lighting.dart';
+import 'package:desi_dangal/game/render/lighting/surface_material.dart';
+import 'package:desi_dangal/game/render/lighting/vec3.dart';
 
 /// Stylized-realistic 3D fighter painter for DESI DANGAL.
 ///
@@ -17,10 +21,30 @@ import 'package:desi_dangal/game/engine/engine.dart';
 const double _groundY = 460;
 const double _fov = 560;
 const double _pivotY = -88;
-const Color _shadowTint = Color(0xFF1A1424);
 const Color _subsurfaceWarm = Color(0xFF7B2E1A);
-const Color _warmLight = Color(0xFFFFF4DE);
-const Color _coolRim = Color(0xFFBFDFFF);
+
+// Active lighting while a fighter is being painted (set by [paintFighter],
+// already mirrored for fighters facing left). The detail colours below are
+// derived from it so every highlight, rim and shadow follows the stage.
+StageLighting _lighting = StageLighting.studio;
+LightRig get _rig => _lighting.rig;
+Color _shadowTint = const Color(0xFF1A1424);
+Color _warmLight = const Color(0xFFFFF4DE);
+Color _coolRim = const Color(0xFFBFDFFF);
+
+void _useLighting(StageLighting l) {
+  _lighting = l;
+  _warmLight = Color.lerp(l.rig.strongestKey.color, const Color(0xFFFFFFFF), 0.5)!;
+  _coolRim = l.rig.rim.color;
+  _shadowTint = Color.lerp(l.rig.ambientGround, const Color(0xFF0A0810), 0.7)!;
+}
+
+/// Screen-space (y down) direction toward the strongest key light.
+Offset get _keyScreenDir {
+  final Vec3 l = _rig.strongestKey.dir;
+  final Offset d = Offset(l.x, -l.y);
+  return d.distance < 1e-6 ? const Offset(1, 0) : d / d.distance;
+}
 
 Color _c(int argb) => Color(argb);
 
@@ -187,7 +211,18 @@ void paintFighter(
   FighterEntity f,
   int frame, {
   double yaw = 0.0,
+  StageLighting lighting = StageLighting.studio,
+  bool softShadows = false,
 }) {
+  _useLighting(f.facing >= 0 ? lighting : lighting.mirrored());
+  try {
+    _paintFighter(canvas, f, frame, yaw);
+  } finally {
+    _useLighting(StageLighting.studio);
+  }
+}
+
+void _paintFighter(Canvas canvas, FighterEntity f, int frame, double yaw) {
   final FighterDef def = f.def;
   final _Build build = _buildOf(def);
   final double fx = f.x.toDouble();
@@ -507,39 +542,33 @@ void _shadedOval(
   double rx,
   double ry,
   Color base, {
-  bool isSkin = false,
-  double spec = 0.24,
+  SurfaceMaterial material = SurfaceMaterials.cotton,
   double rim = 0.22,
-  double shadow = 0.42,
-  double lightX = 0.36,
-  double lightY = -0.38,
   bool subtleEdge = true,
 }) {
   if (rx <= 0.3 || ry <= 0.3) return;
   final Rect rect = Rect.fromCenter(center: center, width: rx * 2, height: ry * 2);
-  final Color dark = isSkin ? _skinShadow(base, shadow) : _darken(base, shadow);
+  final List<Color> stops = ovalStops(base, material, _rig);
   canvas.drawOval(
     rect,
     Paint()
       ..shader = RadialGradient(
-        center: Alignment(lightX, lightY),
-        radius: 1.05,
-        colors: <Color>[
-          _lighten(base, spec),
-          base,
-          dark,
-        ],
-        stops: const <double>[0.0, 0.48, 1.0],
+        center: ovalHighlight(_rig),
+        radius: 1.25,
+        colors: stops,
       ).createShader(rect),
   );
-  if (rim > 0.02 && rx > 3.5) {
+  final double rimAlpha = (rim * _rig.rim.intensity).clamp(0.0, 1.0).toDouble();
+  if (rimAlpha > 0.02 && rx > 3.5) {
+    // Arc on the side the rim light comes from (screen y points down).
+    final double toward = math.atan2(-_rig.rim.dir.y, _rig.rim.dir.x);
     canvas.drawArc(
       Rect.fromCenter(center: center, width: rx * 1.88, height: ry * 1.88),
-      math.pi * 0.68,
+      toward - math.pi * 0.32,
       math.pi * 0.64,
       false,
       Paint()
-        ..color = _rim(base).withValues(alpha: rim)
+        ..color = _rim(base).withValues(alpha: rimAlpha)
         ..style = PaintingStyle.stroke
         ..strokeWidth = math.max(0.9, rx * 0.09)
         ..strokeCap = StrokeCap.round,
@@ -556,7 +585,7 @@ void _shadedOval(
   }
 }
 
-/// Sculpted anatomical muscle segment (smooth bezier bulge + PBR-style shader).
+/// Sculpted anatomical muscle segment, shaded through its [material].
 void _muscleLimb(
   Canvas canvas,
   Offset a,
@@ -566,21 +595,20 @@ void _muscleLimb(
   double bulgeFront,
   double bulgeBack,
   Color base, {
-  bool isSkin = false,
-  double spec = 0.24,
-  double shadow = 0.44,
+  SurfaceMaterial material = SurfaceMaterials.cotton,
   double rim = 0.28,
 }) {
   final Offset d = b - a;
   final double len = d.distance;
   if (len < 1.0) {
-    _shadedOval(canvas, a, rA, rA, base, isSkin: isSkin, spec: spec, shadow: shadow, rim: rim);
+    _shadedOval(canvas, a, rA, rA, base, material: material, rim: rim);
     return;
   }
   final Offset u = d / len;
-  // Orient normal toward the front-upper key light (+x, -y).
+  // Across-normal pointing at the key light side.
   Offset n = Offset(-u.dy, u.dx);
-  if (n.dx * 0.68 - n.dy * 0.72 < 0) n = -n;
+  final Offset key = _keyScreenDir;
+  if (n.dx * key.dx + n.dy * key.dy < 0) n = -n;
 
   final Offset pA1 = a + n * rA;
   final Offset pA2 = a - n * rA;
@@ -602,8 +630,6 @@ void _muscleLimb(
   final Offset mid = (a + b) * 0.5;
   final Offset gStart = mid + n * (rMid * 1.08);
   final Offset gEnd = mid - n * (rMid * 1.08);
-  final Color coreShadow = isSkin ? _skinShadow(base, shadow) : _darken(base, shadow);
-  final Color deepShadow = isSkin ? _skinShadow(base, shadow + 0.16) : _darken(base, shadow + 0.12);
 
   canvas.drawPath(
     path,
@@ -611,26 +637,23 @@ void _muscleLimb(
       ..shader = ui.Gradient.linear(
         gStart,
         gEnd,
-        <Color>[
-          _lighten(base, spec + 0.10),
-          _lighten(base, spec * 0.35),
-          base,
-          coreShadow,
-          Color.lerp(deepShadow, _rim(base, 0.5), rim)!,
-        ],
-        const <double>[0.0, 0.22, 0.50, 0.82, 1.0],
+        cylinderStops(base, material, _rig, n),
+        const <double>[0.0, 0.25, 0.5, 0.75, 1.0],
       ),
   );
 
-  // Soft sunlit specular ridge along the muscle belly.
-  if (len > 10 && rMid > 3.5) {
+  // Specular ridge along the muscle belly; sharper materials shine more.
+  final double ridgeAlpha = 0.35 * (1 - material.roughness);
+  if (len > 10 && rMid > 3.5 && ridgeAlpha > 0.01) {
+    const double t = 0.45;
+    final Color ridge = shade(base, material, Vec3(n.dx * t, -n.dy * t, math.sqrt(1 - t * t)), _rig);
     final Offset ha = a + n * (rA * 0.48) + u * (len * 0.14);
     final Offset hb = b + n * (rB * 0.46) - u * (len * 0.18);
     canvas.drawLine(
       ha,
       hb,
       Paint()
-        ..color = _lighten(base, 0.55).withValues(alpha: 0.24)
+        ..color = ridge.withValues(alpha: ridgeAlpha)
         ..strokeWidth = math.max(1.2, rMid * 0.22)
         ..strokeCap = StrokeCap.round,
     );
@@ -641,7 +664,7 @@ void _muscleLimb(
     _lerpO(pA2, midB, 0.35),
     _lerpO(midB, pB2, 0.65),
     Paint()
-      ..color = _rim(base).withValues(alpha: rim * 0.85)
+      ..color = _rim(base).withValues(alpha: (rim * 0.85 * _rig.rim.intensity).clamp(0.0, 1.0).toDouble())
       ..strokeWidth = 1.15
       ..strokeCap = StrokeCap.round,
   );
@@ -802,8 +825,6 @@ void _drawLeg3D(
     2.6 * lb * pHip.s,
     1.8 * lb * pHip.s,
     pants,
-    spec: isFar ? 0.12 : 0.22,
-    shadow: isFar ? 0.50 : 0.40,
     rim: isFar ? 0.18 : 0.30,
   );
   _muscleLimb(
@@ -815,8 +836,6 @@ void _drawLeg3D(
     1.0 * lb * pKnee.s,
     2.8 * lb * pKnee.s,
     pants,
-    spec: isFar ? 0.12 : 0.22,
-    shadow: isFar ? 0.50 : 0.40,
     rim: isFar ? 0.18 : 0.30,
   );
   // Seamless soft knee blend cap matching the leg lighting (no ring seam).
@@ -826,9 +845,7 @@ void _drawLeg3D(
     7.2 * lb * pKnee.s,
     7.0 * lb * pKnee.s,
     pants,
-    spec: isFar ? 0.10 : 0.18,
     rim: 0.0,
-    shadow: isFar ? 0.44 : 0.32,
     subtleEdge: false,
   );
   // Subtle fabric fold at ankle.
@@ -862,7 +879,7 @@ void _drawLeg3D(
       ..shader = LinearGradient(
         begin: Alignment.topCenter,
         end: Alignment.bottomCenter,
-        colors: <Color>[_lighten(shoeBase, 0.30), shoeBase, _darken(shoeBase, 0.52)],
+        colors: cylinderStops(shoeBase, SurfaceMaterials.leather, _rig, const Offset(0, -1)),
       ).createShader(uRect),
   );
   // Stitched side accent panel & layered midsole.
@@ -933,8 +950,6 @@ void _drawArm3D(
     8.6 * lb * pShoulder.s,
     8.2 * lb * pShoulder.s,
     sleeve,
-    spec: isFar ? 0.14 : 0.24,
-    shadow: isFar ? 0.48 : 0.36,
     rim: isFar ? 0.14 : 0.24,
     subtleEdge: false,
   );
@@ -949,8 +964,6 @@ void _drawArm3D(
     1.8 * lb * pShoulder.s,
     1.2 * lb * pShoulder.s,
     sleeve,
-    spec: isFar ? 0.12 : 0.24,
-    shadow: isFar ? 0.48 : 0.38,
     rim: isFar ? 0.16 : 0.26,
   );
 
@@ -971,9 +984,7 @@ void _drawArm3D(
     1.7 * lb * pElbow.s,
     1.3 * lb * pElbow.s,
     skin,
-    isSkin: true,
-    spec: isFar ? 0.16 : 0.30,
-    shadow: isFar ? 0.50 : 0.42,
+    material: SurfaceMaterials.skin,
     rim: isFar ? 0.18 : 0.32,
   );
   // Subtle forearm tendon crease + per-fighter wristwatch / kada / bangle.
@@ -988,7 +999,8 @@ void _drawArm3D(
         wrist + bn * (4.8 * ws),
         wrist - bn * (4.8 * ws),
         Paint()
-          ..color = const Color(0xFFD9A33A).withValues(alpha: 0.72)
+          ..color = shade(const Color(0xFFD9A33A), SurfaceMaterials.metal, Vec3(bn.dx * 0.4, -bn.dy * 0.4, 0.9), _rig)
+              .withValues(alpha: 0.9)
           ..strokeWidth = 2.1 * ws
           ..strokeCap = StrokeCap.round,
       );
@@ -999,24 +1011,24 @@ void _drawArm3D(
   final double hs = pHand.s * lb;
   final Offset hp = pHand.pos;
   _shadedOval(canvas, hp, 7.6 * hs, 6.8 * hs, skin,
-      isSkin: true, spec: isFar ? 0.14 : 0.28, rim: 0.22, shadow: 0.44);
+      material: SurfaceMaterials.skin, rim: 0.22);
   if (openHand) {
     for (int i = -1; i <= 1; i++) {
       final Offset base = hp + Offset(4 * hs, i * 2.8 * hs);
       final Offset tip = hp + Offset(12.5 * hs, i * 5.2 * hs);
       _muscleLimb(canvas, base, tip, 2.1 * hs, 1.5 * hs, 0.2 * hs, 0.2 * hs, skin,
-          isSkin: true, spec: 0.22, rim: 0.14);
+          material: SurfaceMaterials.skin, rim: 0.14);
     }
   } else {
     // Layered finger curls on fist front with knuckle ridge highlights.
     for (int i = 0; i < 4; i++) {
       final Offset fp = hp + Offset(4.5 * hs, (-3.6 + i * 2.4) * hs);
       _shadedOval(canvas, fp, 2.6 * hs, 1.9 * hs, _lighten(skin, 0.05),
-          isSkin: true, spec: 0.22, rim: 0.06, subtleEdge: true);
+          material: SurfaceMaterials.skin, rim: 0.06, subtleEdge: true);
     }
     _muscleLimb(canvas, hp + Offset(-1.5 * hs, -3.8 * hs),
         hp + Offset(5.4 * hs, -1.8 * hs), 2.3 * hs, 1.9 * hs, 0.4 * hs, 0.2 * hs,
-        _lighten(skin, 0.04), isSkin: true, spec: 0.24, rim: 0.06);
+        _lighten(skin, 0.04), material: SurfaceMaterials.skin, rim: 0.06);
   }
 }
 
@@ -1080,14 +1092,7 @@ void _drawTorso3D(
       ..shader = LinearGradient(
         begin: Alignment.centerLeft,
         end: Alignment.centerRight,
-        colors: <Color>[
-          _rim(_darken(primary, 0.28), 0.48),
-          _darken(primary, 0.56),
-          primary,
-          _lighten(primary, 0.28),
-          _darken(primary, 0.22),
-        ],
-        stops: const <double>[0.0, 0.22, 0.54, 0.79, 1.0],
+        colors: cylinderStops(primary, SurfaceMaterials.cotton, _rig, const Offset(-1, 0)),
       ).createShader(bRect),
   );
 
@@ -1185,7 +1190,7 @@ void _drawTorso3D(
     final double t = 0.38 + i * 0.16;
     final Offset bp = Offset(frontX + 0.5 * ts, _lerp(pChest.pos.dy, pHip.pos.dy, t) + 3 * ts);
     _shadedOval(canvas, bp, 1.9 * ts, 1.9 * ts, _lighten(accent, 0.2),
-        spec: 0.35, rim: 0.0, subtleEdge: false);
+        rim: 0.0, subtleEdge: false);
   }
   _drawOutfitDetails(canvas, def, pChest.pos, pHip.pos, halfChest, halfWaist, frontX, ts, accent);
 
@@ -1220,7 +1225,6 @@ void _drawTorso3D(
     5.0 * ts,
     4.6 * ts,
     accent,
-    spec: 0.26,
     rim: 0.16,
   );
   final double flutter = math.sin(frame * 0.22) * 3.8;
@@ -1299,7 +1303,7 @@ void _drawOutfitDetails(
           chest.dy - 1 * ts + math.sin(ang) * 18 * ts,
         );
         _shadedOval(canvas, bead, 1.8 * ts, 1.8 * ts, const Color(0xFF6B3D24),
-            spec: 0.35, rim: 0.0, subtleEdge: false);
+            rim: 0.0, subtleEdge: false);
       }
       break;
     case 'news-anchor':
@@ -1358,7 +1362,8 @@ void _drawOutfitDetails(
         Offset(chest.dx - halfChest * 0.82, chest.dy + 2 * ts),
         Offset(hip.dx + halfWaist * 0.82, hip.dy + 5 * ts),
         Paint()
-          ..color = const Color(0xFFFFCA4F).withValues(alpha: 0.88)
+          ..color = shade(const Color(0xFFFFCA4F), SurfaceMaterials.metal, const Vec3(0.2, 0.3, 0.93), _rig)
+              .withValues(alpha: 0.92)
           ..strokeWidth = 2.4 * ts,
       );
       break;
@@ -1370,12 +1375,13 @@ void _drawOutfitDetails(
         math.pi - 0.2,
         false,
         Paint()
-          ..color = const Color(0xFFFFD54F).withValues(alpha: 0.9)
+          ..color = shade(const Color(0xFFFFD54F), SurfaceMaterials.metal, const Vec3(0.0, 0.5, 0.87), _rig)
+              .withValues(alpha: 0.95)
           ..style = PaintingStyle.stroke
           ..strokeWidth = 2.2 * ts,
       );
       _shadedOval(canvas, Offset(chest.dx + 8 * ts, chest.dy + 8 * ts), 2.4 * ts, 2.4 * ts,
-          const Color(0xFFD9382E), spec: 0.72, rim: 0.1, subtleEdge: false);
+          const Color(0xFFD9382E), material: SurfaceMaterials.glass, rim: 0.1, subtleEdge: false);
       break;
   }
 }
@@ -1385,7 +1391,7 @@ void _laptopBag3D(Canvas canvas, FighterDef def, _V3 chest3, _V3 hip3, _Cam cam)
   final _P2 sTop = cam.project(chest3 + const _V3(-6, -3, 14));
   final _P2 sBot = cam.project(hip3 + const _V3(13, 8, 12));
   _muscleLimb(canvas, sTop.pos, sBot.pos, 2.8 * sTop.s, 2.8 * sBot.s, 0.2, 0.2,
-      const Color(0xFF3E352E), spec: 0.22, rim: 0.18);
+      const Color(0xFF3E352E), rim: 0.18);
 
   final _P2 bp = cam.project(hip3 + const _V3(-25, 13, -10));
   final double bs = bp.s;
@@ -1512,11 +1518,11 @@ void _slipperInHand(Canvas canvas, _V3 hand3, Color accent, _Cam cam, int frame)
       ).createShader(sole),
   );
   _muscleLimb(canvas, Offset(19 * ss, 0), Offset(8 * ss, -6.5 * ss), 2.1 * ss, 1.9 * ss,
-      0.2, 0.2, _darken(accent, 0.18), spec: 0.28, rim: 0.1);
+      0.2, 0.2, _darken(accent, 0.18), rim: 0.1);
   _muscleLimb(canvas, Offset(19 * ss, 0), Offset(8 * ss, 6.5 * ss), 2.1 * ss, 1.9 * ss,
-      0.2, 0.2, _darken(accent, 0.18), spec: 0.28, rim: 0.1);
+      0.2, 0.2, _darken(accent, 0.18), rim: 0.1);
   _shadedOval(canvas, Offset(19 * ss, 0), 2.9 * ss, 2.9 * ss, const Color(0xFFFFF0BE),
-      spec: 0.45, rim: 0.0, subtleEdge: false);
+      rim: 0.0, subtleEdge: false);
   canvas.restore();
 }
 
@@ -1560,9 +1566,7 @@ void _drawHead3D(
     0.6 * hs,
     0.6 * hs,
     _skinShadow(skin, 0.14),
-    isSkin: true,
-    spec: 0.18,
-    shadow: 0.48,
+    material: SurfaceMaterials.skin,
     rim: 0.26,
   );
   canvas.drawOval(
@@ -1656,7 +1660,7 @@ void _drawHead3D(
   if (earV.z > -2) {
     final Offset ep = h + Offset(earV.x * hs, earV.y * hs);
     _shadedOval(canvas, ep, 3.1 * hs, 4.4 * hs, _darken(skin, 0.06),
-        isSkin: true, spec: 0.14, rim: 0.06, subtleEdge: false);
+        material: SurfaceMaterials.skin, rim: 0.06, subtleEdge: false);
     canvas.drawOval(
       Rect.fromCenter(center: ep + Offset(0.4 * hs, 0.3 * hs), width: 2.2 * hs, height: 3.6 * hs),
       Paint()..color = _skinShadow(skin, 0.42).withValues(alpha: 0.65),
@@ -1969,9 +1973,9 @@ void _drawHairAndAccessory3D(
       cap,
       Paint()
         ..shader = RadialGradient(
-          center: const Alignment(0.22, -0.5),
-          radius: 1.08,
-          colors: <Color>[_lighten(hair, 0.34), hair, _darken(hair, 0.50)],
+          center: ovalHighlight(_rig),
+          radius: 1.25,
+          colors: ovalStops(hair, SurfaceMaterials.hair, _rig),
         ).createShader(_safeRect(cap.getBounds())),
     );
     // Flowing hair strand highlights.
@@ -2060,9 +2064,9 @@ void _drawHairAndAccessory3D(
           ).createShader(_safeRect(plume.getBounds())),
       );
       final Offset jw = h + Offset(rx * 0.58, -ry * 1.02);
-      _shadedOval(canvas, jw, 4.0 * hs, 4.6 * hs, const Color(0xFFD9A32A), spec: 0.55, rim: 0.1);
+      _shadedOval(canvas, jw, 4.0 * hs, 4.6 * hs, const Color(0xFFD9A32A), rim: 0.1);
       _shadedOval(canvas, jw, 2.5 * hs, 3.0 * hs, _c(def.projectileColor),
-          spec: 0.72, rim: 0.2, subtleEdge: false);
+          rim: 0.2, subtleEdge: false);
       break;
 
     case Accessory.cap:
@@ -2173,13 +2177,13 @@ void _drawHairAndAccessory3D(
           ..strokeCap = StrokeCap.round,
       );
       _shadedOval(canvas, h + Offset(rx * 0.90, ry * 0.56), 2.8 * hs, 2.8 * hs,
-          const Color(0xFF25202A), spec: 0.25, rim: 0.2, subtleEdge: false);
+          const Color(0xFF25202A), rim: 0.2, subtleEdge: false);
       break;
 
     case Accessory.bun:
       hairCap();
       final Offset bc = h + Offset(-rx * 0.72, -ry * 0.92);
-      _shadedOval(canvas, bc, 7.2 * hs, 7.2 * hs, hair, spec: 0.34, rim: 0.22, shadow: 0.48);
+      _shadedOval(canvas, bc, 7.2 * hs, 7.2 * hs, hair, material: SurfaceMaterials.hair, rim: 0.22);
       _glasses3D(canvas, h, hs, cam, round: true);
       break;
 
@@ -2217,7 +2221,6 @@ void _drawHairAndAccessory3D(
           2.4 * hs,
           2.8 * hs,
           accent,
-          spec: 0.72,
           rim: 0.18,
           subtleEdge: false,
         );
@@ -2253,7 +2256,7 @@ void _glasses3D(Canvas canvas, Offset h, double hs, _Cam cam, {required bool rou
   final _V3 lv = cam.rot(const _V3(5.6, -2.0, 10.6));
   final Offset lc = h + Offset(lv.x * hs, lv.y * hs);
   final Paint framePaint = Paint()
-    ..color = const Color(0xFF282019)
+    ..color = shade(const Color(0xFF5A4A3A), SurfaceMaterials.metal, const Vec3(0.3, 0.4, 0.87), _rig)
     ..style = PaintingStyle.stroke
     ..strokeWidth = 1.6 * hs;
   final Rect lens = round
@@ -2264,9 +2267,9 @@ void _glasses3D(Canvas canvas, Offset h, double hs, _Cam cam, {required bool rou
       begin: Alignment.topLeft,
       end: Alignment.bottomRight,
       colors: <Color>[
-        const Color(0xFFFFFFFF).withValues(alpha: 0.36),
+        shade(const Color(0xFF9AD4FF), SurfaceMaterials.glass, const Vec3(0.45, 0.35, 0.82), _rig).withValues(alpha: 0.42),
         const Color(0xFF9AD4FF).withValues(alpha: 0.14),
-        const Color(0xFFFFFFFF).withValues(alpha: 0.22),
+        _warmLight.withValues(alpha: 0.22),
       ],
     ).createShader(lens);
   if (round) {
@@ -2444,7 +2447,7 @@ void _drawOrbFront(Canvas canvas, FighterDef def, _Skeleton s, _Cam cam, int fra
     (s.nearHandZ + s.farHandZ) * 0.5,
   ));
   final double r = (10 + 16 * s.orb + math.sin(frame * 0.5) * 1.8) * c.s;
-  _shadedOval(canvas, c.pos, r, r, energy, spec: 0.72, rim: 0.4, shadow: 0.22, subtleEdge: false);
+  _shadedOval(canvas, c.pos, r, r, energy, rim: 0.4, subtleEdge: false);
   canvas.drawCircle(c.pos, r * 0.40, Paint()..color = const Color(0xFFFFFFFF));
   canvas.save();
   canvas.translate(c.pos.dx, c.pos.dy);
@@ -2466,7 +2469,7 @@ void _drawOrbFront(Canvas canvas, FighterDef def, _Skeleton s, _Cam cam, int fra
     final Offset p = c.pos + Offset(math.cos(a) * r * 1.48, math.sin(a) * r * 0.62);
     final double ps = 0.7 + 0.45 * math.sin(a);
     _shadedOval(canvas, p, 2.3 * c.s * ps, 2.3 * c.s * ps, _lighten(energy, 0.6),
-        spec: 0.7, rim: 0.0, subtleEdge: false);
+        rim: 0.0, subtleEdge: false);
   }
 }
 
