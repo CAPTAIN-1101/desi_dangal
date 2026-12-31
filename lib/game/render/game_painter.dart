@@ -7,8 +7,10 @@ import 'package:desi_dangal/data/stages.dart';
 import 'package:desi_dangal/game/engine/engine.dart';
 import 'package:desi_dangal/game/render/effects_painter.dart';
 import 'package:desi_dangal/game/render/fighter_painter.dart';
+import 'package:desi_dangal/game/render/lighting/glow.dart';
 import 'package:desi_dangal/game/render/lighting/stage_lighting.dart';
 import 'package:desi_dangal/game/render/stage_painter.dart';
+import 'package:desi_dangal/shared/models/graphics_quality.dart';
 
 /// Main fight-scene painter for DESI DANGAL.
 ///
@@ -25,11 +27,15 @@ class GamePainter extends CustomPainter {
   /// pass explicitly only to override it.
   final StageDef stage;
 
+  /// High adds soft cast shadows, HDR glow and an exposure flash.
+  final GraphicsQuality quality;
+
   GamePainter({
     required this.engine,
     required this.frame,
     required Listenable repaint,
     StageDef? stage,
+    this.quality = GraphicsQuality.high,
   })  : stage = stage ?? engine.stage,
         super(repaint: repaint);
 
@@ -89,12 +95,13 @@ class GamePainter extends CustomPainter {
         p1.state == FighterState.ko ||
         p2.state == FighterState.superMove;
     final StageLighting lighting = lightingFor(stage);
+    final bool high = quality == GraphicsQuality.high;
     if (p1Behind) {
-      paintFighter(canvas, p1, frame, lighting: lighting);
-      paintFighter(canvas, p2, frame, lighting: lighting);
+      paintFighter(canvas, p1, frame, lighting: lighting, softShadows: high);
+      paintFighter(canvas, p2, frame, lighting: lighting, softShadows: high);
     } else {
-      paintFighter(canvas, p2, frame, lighting: lighting);
-      paintFighter(canvas, p1, frame, lighting: lighting);
+      paintFighter(canvas, p2, frame, lighting: lighting, softShadows: high);
+      paintFighter(canvas, p1, frame, lighting: lighting, softShadows: high);
     }
 
     for (final Projectile proj in engine.projectiles) {
@@ -103,12 +110,21 @@ class GamePainter extends CustomPainter {
     paintParticles(canvas, engine.particles);
 
     // Super flash: strong hit-stop right after a super connects/fires.
-    if (engine.hitStopFrames > 2) {
-      final double a =
-          (0.10 + engine.hitStopFrames * 0.035).clamp(0.0, 0.42).toDouble();
+    final double flash = engine.hitStopFrames > 2
+        ? (0.10 + engine.hitStopFrames * 0.035).clamp(0.0, 0.42).toDouble()
+        : 0.0;
+    if (high) {
+      // HDR: bright sources bloom; the flash is an exposure flash.
+      paintGlow(
+        canvas,
+        const Rect.fromLTWH(0, 0, 960, 540),
+        <GlowSpot>[...stageGlowSpots(stage, frame), ...engineGlowSpots(engine)],
+        flash: flash,
+      );
+    } else if (flash > 0) {
       canvas.drawRect(
         const Rect.fromLTWH(0, 0, 960, 540),
-        Paint()..color = const Color(0xFFFFFFFF).withValues(alpha: a),
+        Paint()..color = const Color(0xFFFFFFFF).withValues(alpha: flash),
       );
     }
 

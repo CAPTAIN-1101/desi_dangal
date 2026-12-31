@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import 'package:desi_dangal/data/stages.dart';
+import 'package:desi_dangal/game/render/lighting/glow.dart';
 
 /// Stage background painter for DESI DANGAL.
 ///
@@ -354,9 +355,8 @@ void _lampPost(Canvas canvas, StageDef stage, double x, int frame) {
   canvas.drawLine(Offset(x, kGroundY), Offset(x, 300), _stroke(post, 5));
   canvas.drawLine(Offset(x, 300), Offset(x + (x < 480 ? 26 : -26), 288),
       _stroke(post, 4));
-  final Offset lamp = Offset(x + (x < 480 ? 30 : -30), 292);
-  final double flicker =
-      stage.isNight ? 0.85 + 0.15 * math.sin(frame * 0.4 + x) : 0.35;
+  final Offset lamp = _lampPos(x);
+  final double flicker = _lampFlicker(stage, x, frame);
   canvas.drawCircle(
     lamp,
     34,
@@ -526,12 +526,8 @@ void _paintMarket(Canvas canvas, StageDef stage, int frame) {
     }
     canvas.drawPath(wire, _stroke(const Color(0xFF2E2620).withValues(alpha: 0.7), 2));
     for (int i = 0; i < 16; i++) {
-      final double t = i / 15;
-      final double x = 30 + t * 900;
-      final double sag = math.sin((t * 4 % 1) * math.pi) * 22;
-      final double sway = math.sin(frame * 0.05 + i * 1.3 + row) * 3;
-      final Offset pos = Offset(x + sway, y0 + sag + 12);
-      final Color lc = _festive[(i + row * 2) % _festive.length];
+      final Offset pos = _lanternPos(row, i, frame);
+      final Color lc = _lanternColor(row, i);
       canvas.drawCircle(
         pos,
         17,
@@ -633,10 +629,8 @@ void _paintRailway(Canvas canvas, StageDef stage, int frame) {
   }
 
   // Passing train (periodic): silhouette coaches with lit windows.
-  const int cycle = 900; // ~15 s at 60 fps
-  final int t = frame % cycle;
-  if (t < 470) {
-    final double trainX = -820 + t * 4.1;
+  final double? trainX = _trainX(frame);
+  if (trainX != null) {
     _train(canvas, stage, trainX, frame);
   }
 
@@ -776,7 +770,7 @@ void _train(Canvas canvas, StageDef stage, double x, int frame) {
     ..close();
   canvas.drawPath(nose, _fill(_darken(body, 0.1)));
   canvas.drawRect(Rect.fromLTWH(lx, top + 52, 70, 13), _fill(stripe));
-  final Offset lamp = Offset(lx + 68, top + 44);
+  final Offset lamp = _trainHeadlamp(x);
   canvas.drawCircle(
     lamp,
     46,
@@ -1360,4 +1354,64 @@ void _paintVignette(Canvas canvas) {
         stops: const <double>[0.0, 0.62, 1.0],
       ).createShader(rect),
   );
+}
+
+// ---------------------------------------------------------------------------
+// Light-source positions (shared by the drawing above and the HDR glow)
+// ---------------------------------------------------------------------------
+
+Offset _lampPos(double postX) => Offset(postX + (postX < 480 ? 30 : -30), 292);
+
+double _lampFlicker(StageDef stage, double postX, int frame) =>
+    stage.isNight ? 0.85 + 0.15 * math.sin(frame * 0.4 + postX) : 0.35;
+
+Offset _lanternPos(int row, int i, int frame) {
+  final double y0 = 150 + row * 64;
+  final double t = i / 15;
+  final double x = 30 + t * 900;
+  final double sag = math.sin((t * 4 % 1) * math.pi) * 22;
+  final double sway = math.sin(frame * 0.05 + i * 1.3 + row) * 3;
+  return Offset(x + sway, y0 + sag + 12);
+}
+
+Color _lanternColor(int row, int i) => _festive[(i + row * 2) % _festive.length];
+
+/// Left edge of the passing train, or null while no train is passing
+/// (one pass every 900 frames, ~15 s at 60 fps).
+double? _trainX(int frame) {
+  final int t = frame % 900;
+  return t < 470 ? -820 + t * 4.1 : null;
+}
+
+Offset _trainHeadlamp(double trainX) => Offset(trainX + 3 * 212 + 68, 352 + 44);
+
+/// Bright light sources in [stage] at [frame] that should bloom.
+List<GlowSpot> stageGlowSpots(StageDef stage, int frame) {
+  final Color sun = _c(stage.sunColor);
+  switch (stage.prop) {
+    case StageProp.chowk:
+      return <GlowSpot>[
+        GlowSpot(const Offset(800, 108), 110, sun, 2.2),
+        for (final double x in <double>[238, 722])
+          GlowSpot(_lampPos(x), 38, sun, 1.3 * _lampFlicker(stage, x, frame)),
+      ];
+    case StageProp.market:
+      return <GlowSpot>[
+        for (int row = 0; row < 2; row++)
+          for (int i = 0; i < 16; i++) GlowSpot(_lanternPos(row, i, frame), 20, _lanternColor(row, i), 0.9),
+      ];
+    case StageProp.railway:
+      final double? trainX = _trainX(frame);
+      return <GlowSpot>[
+        GlowSpot(const Offset(800, 108), 90, sun, 1.6),
+        if (trainX != null) GlowSpot(_trainHeadlamp(trainX), 46, const Color(0xFFFFF3C4), 2.4),
+      ];
+    case StageProp.stadium:
+      final double flood = stage.isNight ? 2.6 : 1.3;
+      return <GlowSpot>[
+        GlowSpot(const Offset(86, 112), 70, const Color(0xFFFFF3C4), flood),
+        GlowSpot(const Offset(874, 112), 70, const Color(0xFFFFF3C4), flood),
+        GlowSpot(const Offset(480, 186), 40, sun, 1.0),
+      ];
+  }
 }

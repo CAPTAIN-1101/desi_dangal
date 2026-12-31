@@ -257,14 +257,18 @@ void _paintFighter(Canvas canvas, FighterEntity f, int frame, double yaw, StageL
       _groundY,
       castLighting,
     );
-  } else {
+  }
+  {
+    // Soft ambient-occlusion pool under the body (full strength on Low,
+    // where it is the only shadow; lighter under High's cast shadows).
+    final double ao = castLighting != null ? 0.45 : 1.0;
     canvas.drawOval(
       shadowRect,
       Paint()
         ..shader = RadialGradient(
           colors: <Color>[
-            _shadowTint.withValues(alpha: 0.62 * shadowScale),
-            _shadowTint.withValues(alpha: 0.28 * shadowScale),
+            _shadowTint.withValues(alpha: 0.62 * shadowScale * ao),
+            _shadowTint.withValues(alpha: 0.28 * shadowScale * ao),
             _shadowTint.withValues(alpha: 0.0),
           ],
           stops: const <double>[0.0, 0.55, 1.0],

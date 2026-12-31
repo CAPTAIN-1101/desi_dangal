@@ -26,8 +26,10 @@ Offset projectToGround(Offset p, double groundY, Vec3 lightDir) {
   if (h <= 0) return Offset(p.dx, groundY);
   final Vec3 l = lightDir.normalized();
   final double ly = math.max(l.y, 0.25); // keep low suns sane
-  final double dx = (-l.x / ly * h).clamp(-2.2 * h, 2.2 * h).toDouble();
-  final double dy = -(l.z / ly) * h * 0.18; // the ground strip is foreshortened
+  final double dx = (-l.x / ly * h).clamp(-1.4 * h, 1.4 * h).toDouble();
+  // The floor behind the fighters is a thin strip, so a light in front can
+  // push a shadow back only a little before it would climb the backdrop.
+  final double dy = math.max(-(l.z / ly) * h * 0.18, -8.0);
   return Offset(p.dx + dx, groundY + dy);
 }
 

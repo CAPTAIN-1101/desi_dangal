@@ -30,6 +30,13 @@ void main() {
     expect((p.dx - 300).abs(), lessThanOrEqualTo(2.2 * 200 + 1e-6));
   });
 
+  test("shadows stay on the floor: at most 8px back, at most 1.4x height sideways", () {
+    // Low sunset light from front-right, like Capital Chowk.
+    final Offset head = projectToGround(const Offset(480, 310), 460, const Vec3(0.85, 0.35, 0.4));
+    expect(head.dy, greaterThanOrEqualTo(460 - 8));
+    expect((head.dx - 480).abs(), lessThanOrEqualTo(1.4 * 150 + 1e-6));
+  });
+
   test("blur grows with height and softness", () {
     expect(shadowBlurSigma(0, 1), lessThan(shadowBlurSigma(150, 1)));
     expect(shadowBlurSigma(150, 2), closeTo(2 * shadowBlurSigma(150, 1), 1e-9));
